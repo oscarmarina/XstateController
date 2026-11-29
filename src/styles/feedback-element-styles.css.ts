@@ -82,6 +82,12 @@ export const styles = css`
     opacity: 0.5;
   }
 
+  .hint {
+    display: block;
+    min-height: 1lh;
+    margin-bottom: 1rem;
+  }
+
   textarea {
     display: block;
     border: 2px solid #eaeaea;

@@ -92,6 +92,15 @@ export class FeedbackElement extends LitElement {
     `;
   }
 
+  /** Why `submit` is refused, from the reason the machine passes to `reject([...])`. */
+  get #submitHint() {
+    const result = this.feedbackController.check.submit();
+    return result.status === 'rejected' &&
+      result.rejections[0].reasons.some((reason) => reason.type === 'feedback.required')
+      ? 'Write a comment to submit it.'
+      : '';
+  }
+
   get _formTpl() {
     return html`
       <form
@@ -113,6 +122,8 @@ export class FeedbackElement extends LitElement {
               value: (ev.target as HTMLTextAreaElement).value,
             })}
         ></textarea>
+
+        <small class="hint" role="status">${this.#submitHint}</small>
 
         <button
           class="button"

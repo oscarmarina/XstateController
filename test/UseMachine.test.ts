@@ -15,6 +15,9 @@ const toggleMachine = setup({
       renamed: types<{ label: string }>(),
       incremented: types<{ count: number }>(),
     },
+    rejections: {
+      'count.max': types<{ max: number }>(),
+    },
   },
 }).createMachine({
   context: { count: 0, label: '' },
@@ -27,9 +30,9 @@ const toggleMachine = setup({
     },
     on: {
       on: {
-        INC: ({ context }, enq) => {
+        INC: ({ context, reject }, enq) => {
           if (context.count >= 2) {
-            return undefined;
+            return reject([{ type: 'count.max', max: 2 }]);
           }
           enq.emit({ type: 'incremented', count: context.count + 1 });
           return { context: { count: context.count + 1 } };
@@ -155,6 +158,36 @@ describe('UseMachine', () => {
     expect(can.TOGGLE()).toBe(false);
   });
 
+  it('`check` gives the status and the typed `reject` reasons, without running the transition', async () => {
+    const host = await mount(new TestHost());
+    const { check, trigger } = host.controller;
+
+    expect(check.INC()).toEqual({ status: 'unhandled' });
+    expect(check.TOGGLE()).toEqual({ status: 'accepted' });
+
+    trigger.TOGGLE();
+    trigger.INC();
+    trigger.INC();
+    const emitted = vi.fn();
+    host.controller.on('*', emitted);
+
+    expect(check.INC()).toEqual({
+      status: 'rejected',
+      rejections: [{ source: 'on', reasons: [{ type: 'count.max', max: 2 }] }],
+    });
+    expect(host.controller.can.INC()).toBe(false);
+    expect(check.RENAME({ label: 'x' })).toEqual({ status: 'accepted' });
+    // Neither runs the transition: no emitted events, no context change
+    expect(emitted).not.toHaveBeenCalled();
+    expect(host.controller.snapshot.context).toEqual({ count: 2, label: '' });
+
+    host.remove();
+    expect(check.TOGGLE()).toEqual({ status: 'unhandled' });
+    await mount(host);
+    expect(check.TOGGLE()).toEqual({ status: 'accepted' });
+    expect(host.controller.check).toBe(check);
+  });
+
   // Before xstate@6.0.0-beta.4, `snapshot.can()` threw for a transition that spawns a registered
   // actor by name
   it('`can` answers for transitions that spawn a registered actor', async () => {
@@ -205,7 +238,7 @@ describe('UseMachine', () => {
     warn.mockRestore();
   });
 
-  it.each(['trigger', 'can'] as const)(
+  it.each(['trigger', 'can', 'check'] as const)(
     '`%s` is not a thenable and ignores symbol keys',
     async (key) => {
       const proxy = new TestHost().controller[key];
@@ -679,7 +712,7 @@ describe('UseMachine', () => {
 
 // Type-level checks: `npm run typecheck`
 export const typeChecks = (host: TestHost) => {
-  const { trigger, can } = host.controller;
+  const { trigger, can, check } = host.controller;
   // @ts-expect-error `RENAME` requires a payload
   trigger.RENAME();
   // @ts-expect-error `label` must be a string
@@ -692,6 +725,18 @@ export const typeChecks = (host: TestHost) => {
   can.NOPE();
   // @ts-expect-error `INC` has no payload
   can.INC({ label: 'x' });
+  // @ts-expect-error `RENAME` requires a payload
+  check.RENAME();
+  // @ts-expect-error unknown event
+  check.NOPE();
+  const result = check.INC();
+  if (result.status === 'rejected') {
+    const [reason] = result.rejections[0].reasons;
+    const max: number = reason.max;
+    // @ts-expect-error unknown rejection type
+    void (reason.type === 'nope');
+    void max;
+  }
 
   host.controller.on('renamed', (event) => event.label.toUpperCase());
   // @ts-expect-error unknown emitted event

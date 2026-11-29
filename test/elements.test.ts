@@ -50,6 +50,7 @@ describe('counter-element', () => {
     expect(query(el, 'p').textContent).toBe('10');
     expect(inc.disabled).toBe(true);
     expect(dec.disabled).toBe(false);
+    expect(query(el, '.limit').textContent).toBe('Maximum: 10');
 
     dec.click();
     await el.updateComplete;
@@ -99,6 +100,21 @@ describe('counter-element', () => {
     vi.advanceTimersByTime(1000);
     expect(details.at(-1)).toEqual({ disabled: false, disabledUntil: 0 });
     vi.useRealTimers();
+  });
+
+  it('shows why a button is disabled, from the machine\'s rejection reasons', async () => {
+    const el: CounterElement = await mount('counter-element');
+    expect(query(el, '.limit').textContent).toBe('Minimum: 0');
+
+    query(el, '[data-counter="increment"]').click();
+    await el.updateComplete;
+    expect(query(el, '.limit').textContent).toBe('');
+
+    // In `disabled`, `INC` and `DEC` are unhandled, not rejected: no reason to show
+    query(el, '[data-counter="decrement"]').click();
+    buttonByText(el, 'Disabled counter').click();
+    await el.updateComplete;
+    expect(query(el, '.limit').textContent).toBe('');
   });
 
   it('disables the counter on toggle', async () => {
@@ -197,12 +213,14 @@ describe('feedback-element', () => {
 
     const submit = buttonByText(el, 'Submit');
     expect(submit.disabled).toBe(true);
+    expect(query(el, '.hint').textContent).toBe('Write a comment to submit it.');
 
     const textarea = query<HTMLTextAreaElement>(el, 'textarea');
     textarea.value = 'Faster';
     textarea.dispatchEvent(new InputEvent('input'));
     await el.updateComplete;
     expect(submit.disabled).toBe(false);
+    expect(query(el, '.hint').textContent).toBe('');
 
     submit.click();
     await el.updateComplete;

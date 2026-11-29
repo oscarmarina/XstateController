@@ -64,6 +64,7 @@ export const styles = css`
   }
 
   div {
+    position: relative;
     display: flex;
     align-items: center;
     max-width: 25rem;
@@ -93,6 +94,15 @@ export const styles = css`
     display: block;
     bottom: -1.5rem;
     margin: 0;
+  }
+
+  .limit {
+    position: absolute;
+    inset-inline: 0;
+    bottom: 0.5rem;
+    margin: 0;
+    font-size: 0.875rem;
+    text-align: center;
   }
 
   .countdown {

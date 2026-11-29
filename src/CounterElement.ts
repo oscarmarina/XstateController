@@ -44,6 +44,23 @@ export class CounterElement extends LitElement {
     return (Math.max(0, disabledUntil - Date.now()) / 1000).toFixed(1);
   }
 
+  /**
+   * Why `+` or `-` is disabled, from the reasons the machine passes to `reject([...])`.
+   * `check` answers without running the transition; in `disabled` both are `'unhandled'`.
+   */
+  get #limitHint() {
+    const { check } = this.counterController;
+    for (const result of [check.INC(), check.DEC()]) {
+      if (result.status === 'rejected') {
+        const [reason] = result.rejections[0].reasons;
+        return reason.type === 'counter.max'
+          ? `Maximum: ${reason.limit}`
+          : `Minimum: ${reason.limit}`;
+      }
+    }
+    return '';
+  }
+
   override render() {
     // `can.X()` is `false` when the event would be ignored (guards, `disabled` state) or the
     // actor has finished. `trigger` and `can` always target the current actor.
@@ -67,6 +84,7 @@ export class CounterElement extends LitElement {
           </button>
         </span>
         <p>${snapshot.context.counter}</p>
+        <small class="limit" role="status">${this.#limitHint}</small>
       </div>
       <div>
         <button @click=${() => trigger.TOGGLE()}>

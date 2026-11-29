@@ -1,6 +1,7 @@
 export { UseMachine } from './UseMachine.js';
 export type {
   ControllerCan,
+  ControllerCheck,
   ControllerTrigger,
   DispatchEmittedOptions,
   EmittedEventMap,

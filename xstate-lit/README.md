@@ -138,7 +138,7 @@ export class CounterElement extends LitElement {
 }
 ```
 
-### `trigger` and `can`
+### `trigger`, `can` and `check`
 
 `trigger` sends typed events generated from `schemas.events`: `trigger.INC()`,
 `trigger.RENAME({ label })`, like `send({ type: 'RENAME', label })`. It has the same signatures
@@ -152,11 +152,41 @@ actor, and the event would be lost; `controller.trigger` can be kept or destruct
 `can` (`ControllerCan`) has the same shape, is also a stable proxy, and returns
 `snapshot.can(event)` for the current actor: `can.INC()`,
 `can.RENAME({ label })`. It is `false` when the transition function ignores the event (returns
-`undefined`) or the actor has finished (`'stopped'`, `'done'` or `'error'`), so `+` is disabled at 10, `-` at 0, and both in the
+`undefined`) or refuses it (returns `reject([...])`, below), or the actor has finished
+(`'stopped'`, `'done'` or `'error'`), so `+` is disabled at 10, `-` at 0, and both in the
 `disabled` state. The machine still rejects invalid events: `can` only drives the UI.
 
-`snapshot`, `actor`, `send`, `trigger` and `can` are available from the constructor, before the
-host is connected.
+`check` (`ControllerCheck`) has the same shape and returns `snapshot.check(event)` for the
+current actor, so the UI can say *why* an event would not be taken. A transition refuses an
+event with typed reasons by returning `reject([...])`, declared in `schemas.rejections`
+(xstate `6.0.0-beta.6`):
+
+```ts
+schemas: {
+  rejections: { 'counter.max': types<{ limit: number }>() },
+},
+// ...
+INC: ({ context, guards, reject }) =>
+  guards.canIncrement({ context })
+    ? { context: { counter: context.counter + 1 } }
+    : reject([{ type: 'counter.max', limit: 10 }]),
+```
+
+```ts
+const result = controller.check.INC();
+// { status: 'accepted' }                      a transition would be taken (`can` is `true`)
+// { status: 'unhandled' }                     nothing handles it, or the actor has finished
+// { status: 'rejected' | 'partial', rejections: [{ source, reasons }] }
+if (result.status === 'rejected') {
+  const [reason] = result.rejections[0].reasons; // { type: 'counter.max'; limit: number }
+}
+```
+
+Like `can`, `check` does not run the transition: no effects, no emitted events. `'partial'`
+means other parallel regions accept the event.
+
+`snapshot`, `actor`, `send`, `trigger`, `can` and `check` are available from the constructor,
+before the host is connected.
 
 ### Disconnect and reconnect: `restart` or `restore`
 
@@ -242,7 +272,7 @@ When they are delivered:
 - Not when the host is disconnected (stopping the actor does not run `exit`), nor when an actor
   is restored with `reconnect: 'restore'` (`entry` does not run again): moving an element in the
   DOM dispatches nothing.
-- `can.X()` does not emit: it only evaluates the transition.
+- `can.X()` and `check.X()` do not emit: they only evaluate the transition.
 
 Listeners run synchronously, inside the `trigger` (or `send`) that caused the event:
 

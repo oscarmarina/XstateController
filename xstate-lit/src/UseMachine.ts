@@ -10,10 +10,12 @@ import type {
   EventFrom,
   EventObject,
   RequiredActorOptionsFor,
+  RejectionFrom,
   RequiredActorOptionsKeys,
   Snapshot,
   SnapshotFrom,
   Subscription,
+  TransitionCheck,
 } from 'xstate';
 import type { ReactiveController, ReactiveControllerHost } from 'lit';
 
@@ -43,6 +45,17 @@ export type ControllerCan<TMachine extends AnyStateMachine> = {
   [K in keyof ControllerTrigger<TMachine>]: (
     ...args: Parameters<ControllerTrigger<TMachine>[K]>
   ) => boolean;
+};
+
+/**
+ * `controller.check`: the `trigger` keys and payloads, returning `snapshot.check(...)` for the
+ * current actor: `'accepted'`, `'unhandled'`, or `'rejected'` / `'partial'` with the reasons
+ * typed from `schemas.rejections`. A stable proxy owned by the controller, like `trigger`.
+ */
+export type ControllerCheck<TMachine extends AnyStateMachine> = {
+  [K in keyof ControllerTrigger<TMachine>]: (
+    ...args: Parameters<ControllerTrigger<TMachine>[K]>
+  ) => TransitionCheck<RejectionFrom<TMachine>>;
 };
 
 /**
@@ -231,8 +244,8 @@ export type UseMachineOptions<TMachine extends AnyStateMachine> = {
  *
  * Machines whose input accepts `undefined` (or that declare no input) can omit `options`.
  *
- * The actor is created in the constructor, so `snapshot`, `actor`, `send`, `trigger` and `can`
- * are available before the host is connected. It is started on `hostConnected` and stopped on
+ * The actor is created in the constructor, so `snapshot`, `actor`, `send`, `trigger`, `can` and
+ * `check` are available before the host is connected. It is started on `hostConnected` and stopped on
  * `hostDisconnected`; a new actor is created if the host is connected again. With
  * `reconnect: 'restore'` it resumes the state the previous actor had (pending timers keep their
  * deadlines); by default (`'restart'`) it starts from the initial state.
@@ -350,6 +363,17 @@ export class UseMachine<
    */
   readonly can: ControllerCan<TMachine>;
   /**
+   * Typed `snapshot.check(...)` per event type, shaped like `trigger`: `check.INC()`.
+   * Says why an event would not be taken, without running it:
+   * - `{ status: 'accepted' }`: a transition would be taken (`can` is `true`).
+   * - `{ status: 'unhandled' }`: no transition handles it, or the actor has finished.
+   * - `{ status: 'rejected' | 'partial', rejections }`: a transition returned
+   *   `reject([...])`; each rejection has its `source` state and its `reasons`, typed from
+   *   `schemas.rejections`. `'partial'`: other parallel regions accept the event.
+   * A stable proxy, like `trigger`: it always checks the current actor.
+   */
+  readonly check: ControllerCheck<TMachine>;
+  /**
    * Handles events the machine emits (`enq.emit`), like `actor.on(type, handler)`, with `'*'` for
    * every event. Unlike `actor.on`, whose handlers are removed when the actor stops, the handler
    * keeps receiving events from the actors created when the host is connected again.
@@ -392,7 +416,7 @@ export class UseMachine<
     // `trigger` are available before the host is connected.
     this.actorRef = this.#createActor();
     this.currentSnapshot = this.snapshot;
-    // Both read `this.actorRef` on each call, never at creation: they follow the current actor
+    // They read `this.actorRef` on each call, never at creation: they follow the current actor
     this.trigger = createEventProxy((event) =>
       this.actorRef.send(event as EventFrom<TMachine>),
     );
@@ -401,6 +425,8 @@ export class UseMachine<
       // XState already answers `false` once the actor has finished.
       (this.snapshot as AnyMachineSnapshot).can(event),
     );
+    // XState answers `'unhandled'` once the actor has finished
+    this.check = createEventProxy((event) => (this.snapshot as AnyMachineSnapshot).check(event));
     // Typed by `Actor<TMachine>['on']`; `EmittedFrom<TMachine>` does not resolve while generic
     this.on = ((type: string, handler: (event: EventObject) => void): Subscription => {
       const entry = { type, handler };

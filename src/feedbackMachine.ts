@@ -17,6 +17,10 @@ const feedbackSetup = setup({
     emitted: {
       feedbacksubmit: types<{ rating: 'good' | 'bad'; feedback: string }>(),
     },
+    // Why `submit` is refused, read with `controller.check.submit()`
+    rejections: {
+      'feedback.required': types<void>(),
+    },
   },
   guards: {
     feedbackValid: ({ context }) => context.feedback.length > 0,
@@ -44,10 +48,10 @@ export const feedbackMachine = feedbackSetup.createMachine({
         }),
         back: { target: 'prompt' },
         // The guard comes first: a function that calls `enq` handles the event even when it
-        // returns nothing
-        submit: ({ context, guards }, enq) => {
+        // returns nothing. `reject([...])` refuses it with a typed reason.
+        submit: ({ context, guards, reject }, enq) => {
           if (!guards.feedbackValid({ context })) {
-            return undefined;
+            return reject([{ type: 'feedback.required' }]);
           }
           enq.emit({ type: 'feedbacksubmit', rating: 'bad', feedback: context.feedback });
           return { target: 'thanks' };

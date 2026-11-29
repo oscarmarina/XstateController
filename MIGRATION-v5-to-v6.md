@@ -3,7 +3,7 @@
 > This guide records the original migration from XState v5 (`^5.32.5`, commit `c9bb982`) to
 > v6 (`^6.0.0-alpha.59`). The v6 examples reflect the repository implementation at that time;
 > the v5 blocks are reconstructed reference versions. The package has since moved to
-> `xstate@^6.0.0-beta.5`; see [Current implementation notes](#7-current-implementation-notes).
+> `xstate@^6.0.0-beta.6`; see [Current implementation notes](#7-current-implementation-notes).
 
 ---
 
@@ -381,7 +381,7 @@ has since been removed from `package.json`.
 - Application code stopped using `@statelyai/inspect` (incompatible with xstate v6); the dependency has since been removed from the manifest.
 
 The dependency example above is the migration-time snapshot, not the current
-manifest. The current package uses `xstate@^6.0.0-beta.5` and no longer lists
+manifest. The current package uses `xstate@^6.0.0-beta.6` and no longer lists
 `@statelyai/inspect`.
 
 ---
@@ -389,7 +389,7 @@ manifest. The current package uses `xstate@^6.0.0-beta.5` and no longer lists
 ## 7. Current implementation notes
 
 These changes happened after the original alpha.59 migration examples (alpha.65 through
-beta.5). They describe the current repository implementation and should not be read as
+beta.6). They describe the current repository implementation and should not be read as
 differences that apply to every XState v6 release.
 
 ### Inspection events in alpha.65
@@ -417,7 +417,7 @@ no longer carries inspector code.
 
 ### Changes in 6.0.0-beta.2
 
-The repository now uses `xstate@^6.0.0-beta.2`. The alpha.65 notes in this
+The repository moved to `xstate@^6.0.0-beta.2` here. The alpha.65 notes in this
 section still apply. The release notes
 (<https://github.com/statelyai/xstate/releases/tag/xstate%406.0.0-beta.2>)
 contain one breaking change that affects persisted data:
@@ -518,6 +518,31 @@ Other changes do not touch APIs used by this repository:
   has final states with `output`, and `UseMachine` uses `createActor`, not
   the pure `transition` API.
 
+### Changes in 6.0.0-beta.6
+
+The release notes
+(<https://github.com/statelyai/xstate/releases/tag/xstate%406.0.0-beta.6>)
+add typed transition rejections, which this repository now uses:
+
+- `schemas.rejections` declares the reasons, a transition function refuses an
+  event with `reject([...])`, and `snapshot.check(event)` returns
+  `'accepted'`, `'unhandled'`, or `'rejected'` / `'partial'` with the reasons,
+  without running the transition. A rejected event also makes `can()` return
+  `false`. `UseMachine` exposes it as `controller.check.X(payload)`, a stable
+  proxy shaped like `trigger` and `can` (`ControllerCheck`). The counter's
+  `INC` / `DEC` and the feedback form's `submit` now return
+  `reject([...])` instead of `undefined`, and the components show the reason.
+
+Other changes do not touch APIs used by this repository:
+
+- `xstate test` can sample event payloads from JSON Schemas (`generate`).
+- `durable.inspect(observer)` subscribes to a durable execution's inspection.
+- `actor.simulate.childDone({ id, output })` finishes an invoked child in
+  tests. Neither machine invokes actors.
+- `invoke.onSnapshot` types `event.snapshot` from the registered actor, and
+  named action, guard and actor overrides in `setup(...).createMachine(...)`
+  are checked against their setup types. Neither machine uses them.
+
 ### Required actor input in `UseMachine`
 
 Alpha.65 exports `RequiredActorOptionsKeys` and `RequiredActorOptionsFor` to
@@ -539,6 +564,11 @@ when the current snapshot cannot handle an event. For the counter, this disables
 decrement at zero, increment at ten, and both controls in the disabled state.
 This is a UI convenience; the machine's transition logic remains responsible
 for ignoring invalid events.
+
+Since 6.0.0-beta.6 the transitions refuse those events with `reject([...])`,
+and the components read the reason with `controller.check.X()`
+(`snapshot.check(event)`): the counter shows the limit it reached and the
+feedback form says a comment is required.
 
 ---
 
