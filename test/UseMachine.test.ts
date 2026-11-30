@@ -275,8 +275,9 @@ describe('UseMachine', () => {
       const proxy = controller[key] as Record<string, unknown>;
 
       expect(proxy.toJSON).toBeUndefined();
-      expect(proxy.toString).toBe(Object.prototype.toString);
-      expect(proxy.valueOf).toBe(Object.prototype.valueOf);
+      for (const name of Object.getOwnPropertyNames(Object.prototype)) {
+        expect(proxy[name]).toBe(Reflect.get({}, name));
+      }
       expect(JSON.stringify({ proxy })).toBe('{"proxy":{}}');
       expect(String(proxy)).toBe('[object Object]');
       expect(seen).toEqual([]);
@@ -305,6 +306,28 @@ describe('UseMachine', () => {
     expect(host.controller.snapshot.context.count).toBe(1);
     expect(firstActor.getSnapshot().context.count).toBe(1);
     expect(host.controller.trigger).toBe(trigger);
+  });
+
+  it('notifies the stopped snapshot on disconnect without rendering the leaving host', async () => {
+    const host = await mount(new TestHost());
+    const renders = host.renders;
+
+    host.remove();
+    await host.updateComplete;
+
+    expect(host.statuses.at(-1)).toBe('stopped');
+    expect(host.renders).toBe(renders);
+  });
+
+  it('renders the stopped snapshot when stopped while connected', async () => {
+    const host = await mount(new TestHost());
+    const renders = host.renders;
+
+    host.controller.stopService();
+    await host.updateComplete;
+
+    expect(host.statuses.at(-1)).toBe('stopped');
+    expect(host.renders).toBe(renders + 1);
   });
 
   it('notifies the stopped snapshot on disconnect and creates a new actor on reconnect', async () => {
@@ -719,6 +742,48 @@ describe('UseMachine', () => {
     });
   });
 
+  // The initial entry runs inside `start()`: a listener that removes the element from there
+  // disconnects the host before `startService` returns
+  it('stops the actor when the host is disconnected while it starts', async () => {
+    vi.useFakeTimers();
+    const readyMachine = setup({
+      schemas: { emitted: { ready: types<{}>() } },
+    }).createMachine({
+      initial: 'waiting',
+      states: {
+        waiting: {
+          entry: (_, enq) => enq.emit({ type: 'ready' }),
+          after: { 100: { target: 'late' } },
+        },
+        late: {},
+      },
+    });
+    class ReadyHost extends LitElement {
+      controller = new UseMachine(this, { machine: readyMachine, dispatchEmitted: true });
+      override render() {
+        return html``;
+      }
+    }
+    customElements.define('ready-host', ReadyHost);
+    const host = new ReadyHost();
+    host.addEventListener('ready', () => host.remove(), { once: true });
+
+    document.body.append(host);
+    await host.updateComplete;
+    vi.advanceTimersByTime(200);
+
+    expect(host.isConnected).toBe(false);
+    expect(host.controller.snapshot.status).toBe('stopped');
+    expect(host.controller.snapshot.value).toBe('waiting');
+    expect(host.controller.subscription).toBeUndefined();
+
+    document.body.append(host);
+    expect(host.controller.snapshot.status).toBe('active');
+    vi.advanceTimersByTime(100);
+    expect(host.controller.snapshot.value).toBe('late');
+    vi.useRealTimers();
+  });
+
   describe('errors', () => {
     const createErrorHost = (onError?: (error: unknown) => void) => {
       const statuses: string[] = [];
@@ -815,6 +880,18 @@ export const typeChecks = (host: TestHost) => {
 
   // @ts-expect-error renamed to `onSnapshot`
   new UseMachine(host, { machine: toggleMachine, callback: () => {} });
+
+  // Events named like the keys JavaScript reads on its own are not on the proxies: `send` them
+  const reservedMachine = setup({
+    schemas: { events: { toJSON: types<void>(), then: types<void>(), GO: types<void>() } },
+  }).createMachine({});
+  const reserved = new UseMachine(host, { machine: reservedMachine });
+  reserved.trigger.GO();
+  // @ts-expect-error not an event on the proxy
+  reserved.trigger.toJSON();
+  // @ts-expect-error not an event on the proxy
+  reserved.can.then();
+  reserved.send({ type: 'toJSON' });
 
   const map = {} as EmittedEventMap<typeof toggleMachine>;
   const label: string = map.renamed.detail.label;

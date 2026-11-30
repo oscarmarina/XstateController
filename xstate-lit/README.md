@@ -185,8 +185,10 @@ if (result.status === 'rejected') {
 Like `can`, `check` does not run the transition: no effects, no emitted events. `'partial'`
 means other parallel regions accept the event.
 
-`snapshot`, `actor`, `send`, `trigger`, `can` and `check` are available from the constructor,
-before the host is connected.
+`snapshot`, `actor`, `send`, `trigger`, `can` and `check` are available as soon as the
+controller is created, before the host is connected (see
+[Machines whose input comes from a property](#machines-whose-input-comes-from-a-property) for a
+controller created later).
 
 ### Disconnect and reconnect: `restart` or `restore`
 
@@ -395,22 +397,45 @@ a class field runs before Lit applies the element's attributes and initial prope
 the host connects does not help either: the actor already exists and is started as it is.
 
 Create the controller in the first `willUpdate` instead. It runs before the first render, with
-the properties already set, and the actor starts right away because the host is connected:
+the properties already set, and the actor starts right away because the host is connected.
+Until then `controller` is `undefined`, so code that can run earlier must check it.
+
+`input` only initializes an actor. When the property changes while the host is connected, tell
+the running actor with an event, and update `options` for the actor created on reconnection
+(`reconnect: 'restart'`; with `'restore'` the actor resumes and `input` is not read):
 
 ```ts
-import { html, LitElement } from 'lit';
+import { html, LitElement, type PropertyValues } from 'lit';
 import { property } from 'lit/decorators.js';
+import { setup, types } from 'xstate';
+
+const userMachine = setup({
+  schemas: {
+    input: types<{ userId: string }>(),
+    context: types<{ userId: string }>(),
+    events: { 'user.changed': types<{ userId: string }>() },
+  },
+}).createMachine({
+  context: ({ input }) => ({ userId: input.userId }),
+  on: {
+    'user.changed': ({ event }) => ({ context: { userId: event.userId } }),
+  },
+});
 
 class UserCard extends LitElement {
   @property({ attribute: 'user-id' }) userId = '';
 
   controller?: UseMachine<typeof userMachine>;
 
-  override willUpdate() {
-    this.controller ??= new UseMachine(this, {
-      machine: userMachine,
-      options: { input: { userId: this.userId } },
-    });
+  override willUpdate(changed: PropertyValues<this>) {
+    const options = { input: { userId: this.userId } };
+    if (!this.controller) {
+      // First update: the actor starts with the properties already set
+      this.controller = new UseMachine(this, { machine: userMachine, options });
+    } else if (changed.has('userId')) {
+      this.controller.trigger['user.changed']({ userId: this.userId });
+      this.controller.options = options;
+    }
   }
 
   override render() {
@@ -419,14 +444,12 @@ class UserCard extends LitElement {
 }
 ```
 
+The `else` matters: on the first update `changed.has('userId')` is also `true` when the value
+came from an attribute, and the new actor already has it. Sending the event from `willUpdate`
+does not cost a render: the new snapshot is rendered in the same update. If the machine loads
+data for the id, the handler can target the loading state instead, which stops the previous
+request and starts a new one.
+
 `firstUpdated` also works, but it runs after the first render: that render has no controller,
 and creating it requests a second one. `connectedCallback` (before `super.connectedCallback()`)
-renders once too, but runs on every connection, so it needs the same `??=`.
-
-`input` only initializes an actor:
-
-- If the property changes while the host is connected, tell the machine with an event, from
-  the same `willUpdate(changed)`: `if (changed.has('userId')) trigger.USER_CHANGED(...)`.
-- With `reconnect: 'restart'`, the actor created on reconnection uses `controller.options`:
-  update it there as well, or the new actor starts with the old value. With `'restore'` the
-  actor resumes and `input` is not read.
+renders once too, but runs on every connection, so it needs the same check.

@@ -166,8 +166,8 @@ describe('counter-element', () => {
     vi.useRealTimers();
   });
 
-  // `stop()` notifies the `'stopped'` snapshot during the disconnection, Lit still runs that
-  // update, and the stopped snapshot still matches `disabled`: the countdown must not restart
+  // Neither the controller (no update requested for a leaving host) nor the countdown
+  // (no interval while disconnected) keeps a removed element rendering
   it('stops the countdown when it is removed while disabled', async () => {
     vi.useFakeTimers();
     const el: CounterElement = await mount('counter-element');
@@ -177,9 +177,9 @@ describe('counter-element', () => {
     await el.updateComplete;
     expect(el.countdownController.running).toBe(true);
 
+    const render = vi.spyOn(el, 'render');
     el.remove();
     await el.updateComplete;
-    const render = vi.spyOn(el, 'render');
     vi.advanceTimersByTime(500);
     await el.updateComplete;
 

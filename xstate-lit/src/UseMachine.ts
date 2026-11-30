@@ -30,12 +30,20 @@ type ControllerActorOptions<TMachine extends AnyStateMachine> = [
   : { options: ActorOptions<TMachine> & RequiredActorOptionsFor<TMachine> };
 
 /**
+ * Keys JavaScript reads on its own (`await`, `JSON.stringify`, `Object.prototype` methods): the
+ * proxies never treat them as events, so an event with one of these names is sent with `send`.
+ */
+type NotEventKey = keyof Object | 'then' | 'toJSON';
+
+/**
  * `controller.trigger`: one typed sender per event type, from `schemas.events`. Same signatures
  * as XState's `actor.trigger`, but a stable proxy owned by the controller: it always sends to
  * the current actor, so it can be kept or destructured.
  */
-export type ControllerTrigger<TMachine extends AnyStateMachine> =
-  Actor<TMachine>['trigger'];
+export type ControllerTrigger<TMachine extends AnyStateMachine> = Omit<
+  Actor<TMachine>['trigger'],
+  NotEventKey
+>;
 
 /**
  * `controller.can`: the `trigger` keys and payloads, returning `snapshot.can(...)` for the
@@ -62,17 +70,15 @@ export type ControllerCheck<TMachine extends AnyStateMachine> = {
  * A stable object whose keys are event types: `proxy.X(payload)` calls
  * `fn({ ...payload, type: 'X' })`. Nothing is stored: `fn` decides which actor answers.
  * Symbols (`Symbol.toPrimitive`, ...) are not events. Neither are the keys JavaScript reads on
- * its own: a `then` function would make the proxy a thenable that never settles when awaited,
- * and `JSON.stringify` and string or number conversion call `toJSON`, `toString` and `valueOf`,
- * which would send an event. Those keys answer as on a plain object (`then` and `toJSON` are
- * `undefined`); events with those names are sent with `send` instead.
+ * its own (`NotEventKey`): a `then` function would make the proxy a thenable that never settles
+ * when awaited, and `JSON.stringify`, string or number conversion and the `Object.prototype`
+ * methods (`toString`, `valueOf`, `hasOwnProperty`, ...) would send an event. Those keys answer
+ * as on a plain object (`then` and `toJSON` are `undefined`).
  */
-const NOT_EVENTS = new Set(['then', 'toJSON', 'toString', 'valueOf']);
-
 const createEventProxy = <T extends object>(fn: (event: EventObject) => unknown): T =>
   new Proxy({} as T, {
     get: (target, key) =>
-      typeof key === 'string' && !NOT_EVENTS.has(key)
+      typeof key === 'string' && key !== 'then' && key !== 'toJSON' && !(key in target)
         ? (payload?: object) => fn({ ...payload, type: key })
         : Reflect.get(target, key),
   });
@@ -396,6 +402,8 @@ export class UseMachine<
    * still reads `'active'` on an actor that cannot start: `stopService` does nothing instead.
    */
   #started = false;
+  /** While `hostDisconnected` stops the actor: no update is requested for a leaving host. */
+  #disconnecting = false;
 
   /**
    * @param {THost} host - The host object.
@@ -529,7 +537,10 @@ export class UseMachine<
     if (this.currentSnapshot !== snapshot) {
       this.currentSnapshot = snapshot;
       this.onSnapshot?.(snapshot);
-      this.host.requestUpdate();
+      // Lit would still run it after the disconnection: a render of a host that has left
+      if (!this.#disconnecting) {
+        this.host.requestUpdate();
+      }
     }
   };
 
@@ -603,9 +614,14 @@ export class UseMachine<
       // reports the error as unhandled, unless another subscriber handles it.
       passive: !this.onError,
     });
-    actorRef.start();
+    // Before `start()`: the initial state's entry runs inside it, and an emitted event or
+    // `onSnapshot` may disconnect the host (removing the element), which calls `stopService`
     this.#started = true;
-    this.onNext(actorRef.getSnapshot());
+    actorRef.start();
+    // Unless that happened: the stopped snapshot has already been notified
+    if (this.subscription) {
+      this.onNext(actorRef.getSnapshot());
+    }
   }
 
   /** Stops the actor. Does nothing if it was not started, or was already stopped. */
@@ -634,6 +650,11 @@ export class UseMachine<
   }
 
   hostDisconnected(): void {
-    this.stopService();
+    this.#disconnecting = true;
+    try {
+      this.stopService();
+    } finally {
+      this.#disconnecting = false;
+    }
   }
 }
