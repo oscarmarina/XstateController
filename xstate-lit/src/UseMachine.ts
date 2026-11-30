@@ -61,15 +61,20 @@ export type ControllerCheck<TMachine extends AnyStateMachine> = {
 /**
  * A stable object whose keys are event types: `proxy.X(payload)` calls
  * `fn({ ...payload, type: 'X' })`. Nothing is stored: `fn` decides which actor answers.
- * Symbols (`Symbol.toPrimitive`, ...) are not events, and a `then` function would make the
- * proxy a thenable that never settles when awaited, so an event named `then` is not reachable.
+ * Symbols (`Symbol.toPrimitive`, ...) are not events. Neither are the keys JavaScript reads on
+ * its own: a `then` function would make the proxy a thenable that never settles when awaited,
+ * and `JSON.stringify` and string or number conversion call `toJSON`, `toString` and `valueOf`,
+ * which would send an event. Those keys answer as on a plain object (`then` and `toJSON` are
+ * `undefined`); events with those names are sent with `send` instead.
  */
+const NOT_EVENTS = new Set(['then', 'toJSON', 'toString', 'valueOf']);
+
 const createEventProxy = <T extends object>(fn: (event: EventObject) => unknown): T =>
   new Proxy({} as T, {
-    get: (_, type) =>
-      typeof type === 'string' && type !== 'then'
-        ? (payload?: object) => fn({ ...payload, type })
-        : undefined,
+    get: (target, key) =>
+      typeof key === 'string' && !NOT_EVENTS.has(key)
+        ? (payload?: object) => fn({ ...payload, type: key })
+        : Reflect.get(target, key),
   });
 
 /**
@@ -386,6 +391,11 @@ export class UseMachine<
     handler: (event: EventObject) => void;
   }>();
   #emittedSubscription?: Subscription;
+  /**
+   * Whether the current actor was started. Before `start()`, `stop()` would leave a snapshot that
+   * still reads `'active'` on an actor that cannot start: `stopService` does nothing instead.
+   */
+  #started = false;
 
   /**
    * @param {THost} host - The host object.
@@ -558,10 +568,15 @@ export class UseMachine<
   /**
    * Starts the actor. A new actor is created if the previous one is no longer active
    * (e.g. stopped when the host was disconnected), because stopped actors cannot be restarted.
+   * Called while connected, it does nothing if the actor is running, and starts a new one if it
+   * has finished (`'done'` or `'error'`).
    */
   startService(): void {
     if (this.subscription) {
-      return;
+      if (this.isActive) {
+        return;
+      }
+      this.stopService();
     }
 
     if (!this.isActive) {
@@ -589,10 +604,16 @@ export class UseMachine<
       passive: !this.onError,
     });
     actorRef.start();
+    this.#started = true;
     this.onNext(actorRef.getSnapshot());
   }
 
+  /** Stops the actor. Does nothing if it was not started, or was already stopped. */
   stopService(): void {
+    if (!this.#started) {
+      return;
+    }
+    this.#started = false;
     // Persisted before `stop()`: a stopped snapshot keeps no pending timers.
     // A finished actor (`'done'`, `'error'`) is not persisted, so it restarts.
     this.#persisted =

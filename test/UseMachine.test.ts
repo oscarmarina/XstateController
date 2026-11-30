@@ -77,6 +77,14 @@ class TestHost extends LitElement {
 }
 customElements.define('test-host', TestHost);
 
+/** A host that only records the controller: connection is driven by calling its hooks. */
+const stubHost = () => ({
+  addController: vi.fn(),
+  removeController: vi.fn(),
+  requestUpdate: vi.fn(),
+  updateComplete: Promise.resolve(true),
+});
+
 const mount = async <T extends HTMLElement>(el: T): Promise<T> => {
   document.body.append(el);
   await (el as unknown as LitElement).updateComplete;
@@ -208,7 +216,7 @@ describe('UseMachine', () => {
         running: {},
       },
     });
-    const host = { addController: vi.fn(), requestUpdate: vi.fn() } as never;
+    const host = stubHost();
     const controller = new UseMachine(host, { machine: spawnMachine });
     controller.hostConnected();
 
@@ -246,6 +254,32 @@ describe('UseMachine', () => {
       expect((proxy as Record<string, unknown>).then).toBeUndefined();
       expect((proxy as Record<symbol, unknown>)[Symbol.toPrimitive]).toBeUndefined();
       await expect(Promise.resolve(proxy)).resolves.toBe(proxy);
+    },
+  );
+
+  it.each(['trigger', 'can', 'check'] as const)(
+    '`%s` sends no event when JavaScript serializes or converts it',
+    async (key) => {
+      const seen: string[] = [];
+      const anyEventMachine = createMachine({
+        on: {
+          '*': ({ event }) => {
+            seen.push(event.type);
+            return {};
+          },
+        },
+      });
+      const host = stubHost();
+      const controller = new UseMachine(host, { machine: anyEventMachine });
+      controller.hostConnected();
+      const proxy = controller[key] as Record<string, unknown>;
+
+      expect(proxy.toJSON).toBeUndefined();
+      expect(proxy.toString).toBe(Object.prototype.toString);
+      expect(proxy.valueOf).toBe(Object.prototype.valueOf);
+      expect(JSON.stringify({ proxy })).toBe('{"proxy":{}}');
+      expect(String(proxy)).toBe('[object Object]');
+      expect(seen).toEqual([]);
     },
   );
 
@@ -326,6 +360,43 @@ describe('UseMachine', () => {
     host.controller.startService();
 
     expect(host.controller.subscription).toBe(subscription);
+  });
+
+  it('can connect after `stopService` was called before the first connection', () => {
+    const host = stubHost();
+    const controller = new UseMachine(host, { machine: toggleMachine });
+    const actor = controller.actor;
+
+    controller.stopService();
+    controller.hostConnected();
+
+    expect(controller.actor).toBe(actor);
+    expect(controller.snapshot.status).toBe('active');
+    controller.trigger.TOGGLE();
+    expect(controller.snapshot.value).toBe('on');
+  });
+
+  const finalMachine = createMachine({
+    initial: 'idle',
+    states: { idle: { on: { go: { target: 'finished' } } }, finished: { type: 'final' } },
+  });
+
+  it.each([
+    ['done', finalMachine],
+    ['error', boomMachine],
+  ] as const)('starts a new actor when started again after `%s`', (status, machine) => {
+    const host = stubHost();
+    const controller = new UseMachine(host, { machine, onError: () => {} });
+    controller.hostConnected();
+    controller.send({ type: 'go' });
+    expect(controller.snapshot.status).toBe(status);
+    const finished = controller.actor;
+
+    controller.startService();
+
+    expect(controller.actor).not.toBe(finished);
+    expect(controller.snapshot.status).toBe('active');
+    expect(controller.snapshot.value).toBe('idle');
   });
 
   describe("reconnect: 'restore'", () => {

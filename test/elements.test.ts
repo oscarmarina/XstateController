@@ -166,6 +166,28 @@ describe('counter-element', () => {
     vi.useRealTimers();
   });
 
+  // `stop()` notifies the `'stopped'` snapshot during the disconnection, Lit still runs that
+  // update, and the stopped snapshot still matches `disabled`: the countdown must not restart
+  it('stops the countdown when it is removed while disabled', async () => {
+    vi.useFakeTimers();
+    const el: CounterElement = await mount('counter-element');
+    query(el, '[data-counter="increment"]').click();
+    await el.updateComplete;
+    buttonByText(el, 'Disabled counter').click();
+    await el.updateComplete;
+    expect(el.countdownController.running).toBe(true);
+
+    el.remove();
+    await el.updateComplete;
+    const render = vi.spyOn(el, 'render');
+    vi.advanceTimersByTime(500);
+    await el.updateComplete;
+
+    expect(el.countdownController.running).toBe(false);
+    expect(render).not.toHaveBeenCalled();
+    vi.useRealTimers();
+  });
+
   it('keeps the counter when it is moved in the DOM', async () => {
     const el: CounterElement = await mount('counter-element');
     query(el, '[data-counter="increment"]').click();

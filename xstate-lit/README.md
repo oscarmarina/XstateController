@@ -386,3 +386,47 @@ new UseMachine(this, {
 Machines whose input accepts `undefined` (or that declare no input) can omit `options`.
 The `options` property of the controller has the same type, so it cannot be reassigned without
 `input`: a new actor is created with it each time the host is connected again.
+
+### Machines whose input comes from a property
+
+The controller creates its actor with `options` in its own constructor. A controller created in
+a class field runs before Lit applies the element's attributes and initial properties, so
+`this.userId` would still be its default value there. Reassigning `controller.options` before
+the host connects does not help either: the actor already exists and is started as it is.
+
+Create the controller in the first `willUpdate` instead. It runs before the first render, with
+the properties already set, and the actor starts right away because the host is connected:
+
+```ts
+import { html, LitElement } from 'lit';
+import { property } from 'lit/decorators.js';
+
+class UserCard extends LitElement {
+  @property({ attribute: 'user-id' }) userId = '';
+
+  controller?: UseMachine<typeof userMachine>;
+
+  override willUpdate() {
+    this.controller ??= new UseMachine(this, {
+      machine: userMachine,
+      options: { input: { userId: this.userId } },
+    });
+  }
+
+  override render() {
+    return html`${this.controller?.snapshot.context.userId}`;
+  }
+}
+```
+
+`firstUpdated` also works, but it runs after the first render: that render has no controller,
+and creating it requests a second one. `connectedCallback` (before `super.connectedCallback()`)
+renders once too, but runs on every connection, so it needs the same `??=`.
+
+`input` only initializes an actor:
+
+- If the property changes while the host is connected, tell the machine with an event, from
+  the same `willUpdate(changed)`: `if (changed.has('userId')) trigger.USER_CHANGED(...)`.
+- With `reconnect: 'restart'`, the actor created on reconnection uses `controller.options`:
+  update it there as well, or the new actor starts with the old value. With `'restore'` the
+  actor resumes and `input` is not read.

@@ -8,6 +8,7 @@ const createHost = () => {
     removeController: vi.fn(),
     requestUpdate: vi.fn(),
     updateComplete: Promise.resolve(true),
+    connect: () => controllers.forEach((c) => c.hostConnected()),
     updated: () => controllers.forEach((c) => c.hostUpdated()),
     disconnect: () => controllers.forEach((c) => c.hostDisconnected()),
   };
@@ -27,6 +28,7 @@ describe('TickController', () => {
     const host = createHost();
     const tick = new TickController(host, { interval: 100, while: () => on });
 
+    host.connect();
     host.updated();
     host.updated(); // does not start a second interval
     vi.advanceTimersByTime(300);
@@ -44,6 +46,7 @@ describe('TickController', () => {
     const host = createHost();
     const tick = new TickController(host, { interval: 100, while: () => false });
 
+    host.connect();
     host.updated();
     vi.advanceTimersByTime(300);
 
@@ -55,11 +58,31 @@ describe('TickController', () => {
     const host = createHost();
     const tick = new TickController(host, { interval: 100, while: () => true });
 
+    host.connect();
     host.updated();
     host.disconnect();
     vi.advanceTimersByTime(300);
 
     expect(tick.running).toBe(false);
     expect(host.requestUpdate).not.toHaveBeenCalled();
+  });
+
+  // Lit runs an update requested during `disconnectedCallback`, after the disconnection
+  it('does not start on an update that runs while the host is disconnected', () => {
+    const host = createHost();
+    const tick = new TickController(host, { interval: 100, while: () => true });
+
+    host.updated(); // before the first connection
+    host.connect();
+    host.disconnect();
+    host.updated();
+    vi.advanceTimersByTime(300);
+
+    expect(tick.running).toBe(false);
+    expect(host.requestUpdate).not.toHaveBeenCalled();
+
+    host.connect();
+    host.updated();
+    expect(tick.running).toBe(true);
   });
 });
