@@ -465,3 +465,60 @@ request and starts a new one.
 `firstUpdated` also works, but it runs after the first render: that render has no controller,
 and creating it requests a second one. `connectedCallback` (before `super.connectedCallback()`)
 renders once too, but runs on every connection, so it needs the same check.
+
+### Observing an actor you do not own: `UseSelector`
+
+`UseMachine` owns its actor: it creates it, and stops it when the host is disconnected. That is
+wrong for an actor that belongs to someone else, such as a cart shared by the application (a
+module, `@lit/context`) or a child actor passed as a property: a component that leaves the DOM
+must not stop it. `UseSelector` only observes. It subscribes while the host is connected,
+unsubscribes when it is disconnected, and requests an update only when the selected value
+changes:
+
+```ts
+import { UseSelector } from '@xstate/lit';
+
+class CartBadge extends LitElement {
+  count = new UseSelector(this, {
+    actor: cartActor,
+    selector: (snapshot) => snapshot.context.items.length,
+  });
+
+  render() {
+    // Changes to other parts of the cart do not re-render the badge
+    return html`${this.count.value}`;
+  }
+}
+```
+
+For an actor that arrives later or changes (a property, a context value), pass a function. It is
+read when the host connects and before each update, and the controller follows the actor it
+returns. While it returns `undefined`, so does `value`:
+
+```ts
+class EditorPane extends LitElement {
+  @property({ attribute: false }) actor?: ActorRefFrom<typeof editorMachine>;
+
+  title = new UseSelector(this, {
+    actor: () => this.actor,
+    selector: (snapshot) => snapshot.context.title,
+  });
+
+  render() {
+    return html`${this.title.value ?? 'No document'}`;
+  }
+}
+```
+
+- `actor` accepts any `ActorRef`, the type XState recommends for consumers
+  (`ActorRefFrom<typeof machine>`): the controller only uses `getSnapshot` and `subscribe`.
+- `value` is computed from the current actor's snapshot when read, so it is up to date in
+  `render`, in `willUpdate` and after a reconnection. A change made while the host was
+  disconnected is rendered when it connects again.
+- The selector also runs when the actor stops or fails (`actor.select()` would only run it on
+  new snapshots), so a selector that reads `snapshot.status` sees `'stopped'`, `'done'` or
+  `'error'`. The actor's errors are still reported as unhandled: they are its owner's to handle.
+- `equalityFn` decides whether two selected values are the same (`Object.is` by default). A
+  selector that builds a new object or array on each call needs its own, or it re-renders on
+  every snapshot.
+- It only observes: send events with the actor itself (`actor.send(...)`).
