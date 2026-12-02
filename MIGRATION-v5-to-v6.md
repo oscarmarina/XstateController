@@ -3,7 +3,7 @@
 > This guide records the original migration from XState v5 (`^5.32.5`, commit `c9bb982`) to
 > v6 (`^6.0.0-alpha.59`). The v6 examples reflect the repository implementation at that time;
 > the v5 blocks are reconstructed reference versions. The package has since moved to
-> `xstate@^6.0.0-beta.6`; see [Current implementation notes](#7-current-implementation-notes).
+> `xstate@^6.0.0-beta.7`; see [Current implementation notes](#7-current-implementation-notes).
 
 ---
 
@@ -381,7 +381,7 @@ has since been removed from `package.json`.
 - Application code stopped using `@statelyai/inspect` (incompatible with xstate v6); the dependency has since been removed from the manifest.
 
 The dependency example above is the migration-time snapshot, not the current
-manifest. The current package uses `xstate@^6.0.0-beta.6` and no longer lists
+manifest. The current package uses `xstate@^6.0.0-beta.7` and no longer lists
 `@statelyai/inspect`.
 
 ---
@@ -389,7 +389,7 @@ manifest. The current package uses `xstate@^6.0.0-beta.6` and no longer lists
 ## 7. Current implementation notes
 
 These changes happened after the original alpha.59 migration examples (alpha.65 through
-beta.6). They describe the current repository implementation and should not be read as
+beta.7). They describe the current repository implementation and should not be read as
 differences that apply to every XState v6 release.
 
 ### Inspection events in alpha.65
@@ -542,6 +542,53 @@ Other changes do not touch APIs used by this repository:
 - `invoke.onSnapshot` types `event.snapshot` from the registered actor, and
   named action, guard and actor overrides in `setup(...).createMachine(...)`
   are checked against their setup types. Neither machine uses them.
+
+### Changes in 6.0.0-beta.7
+
+The release notes
+(<https://github.com/statelyai/xstate/releases/tag/xstate%406.0.0-beta.7>)
+contain only patch changes and require no code changes here:
+
+- Partial wildcard descriptors include the bare prefix in their types:
+  `'feedback.*'` also matches `feedback`. `feedbackMachine` names its events
+  `feedback.good`, `feedback.bad` and `feedback.update`, but handles each one
+  by its full name and has no `feedback` event, and `UseMachine.on` only
+  accepts an exact type or the full `'*'` wildcard.
+- Targeting the machine root from a descendant resets its children and keeps
+  the root active. Neither machine targets the root; `close: { target: '.closed' }`
+  goes from the root to a child.
+- Not used here: callback actor cleanup on `sendBack` reentry, durable timer
+  deadlines with a host clock behind the recorded time (`UseMachine` restores
+  with the same browser clock), and `machineFromJSON` with `@xstate.assign`.
+
+#### Note for machines used with `UseMachine`
+
+The wildcard change is not about the controller (`trigger`, `can` and `check`
+use exact event names), but it can break the compilation of the machines
+passed to it. It only matters when a machine has an event named like the
+prefix (`feedback`) next to the prefixed ones (`feedback.good`): a
+`'feedback.*'` handler now receives `feedback` too, so reading a payload that
+only the prefixed events carry needs `event.type` checked first:
+
+```ts
+events: {
+  feedback: types<void>(),
+  'feedback.good': types<{ score: number }>(),
+  'feedback.bad': types<{ score: number }>(),
+},
+// ...
+on: {
+  // beta.7: error, `score` does not exist on the `feedback` event
+  'feedback.*': ({ event }) => ({ context: { score: event.score } }),
+
+  // Narrow it first
+  'feedback.*': ({ event }) =>
+    event.type === 'feedback' ? undefined : { context: { score: event.score } },
+},
+```
+
+The types now match the runtime, which already delivered `feedback` to
+`'feedback.*'`: a handler that read `event.score` got `undefined` for it.
 
 ### Required actor input in `UseMachine`
 
