@@ -914,8 +914,28 @@ export const typeChecks = (host: TestHost) => {
   new UseMachine(host, { machine: inputMachine, options: {} });
   // @ts-expect-error `undefined` is not the input (xstate@6.0.0-beta.8)
   new UseMachine(host, { machine: inputMachine, options: { input: undefined } });
-  // @ts-expect-error also when the options are replaced
+  // The actor is created again on reconnect: `input` stays required when `options` is replaced
+  withInput.options = { input: { id: 'b' } };
+  // @ts-expect-error `input` is required
+  withInput.options = undefined;
+  // @ts-expect-error `input` is required
+  withInput.options = {};
+  // @ts-expect-error `undefined` is not the input (xstate@6.0.0-beta.8)
   withInput.options = { input: undefined };
+
+  // A machine whose input accepts `undefined`: `options` can be omitted, and `undefined` passed
+  const optionalInputMachine = setup({
+    schemas: { input: types<{ id: string } | undefined>() },
+  }).createMachine({});
+  const optional = new UseMachine(host, { machine: optionalInputMachine });
+  new UseMachine(host, { machine: optionalInputMachine, options: { input: { id: 'a' } } });
+  new UseMachine(host, { machine: optionalInputMachine, options: { input: undefined } });
+  optional.options = undefined;
+  optional.options = { input: undefined };
+
+  // A machine that declares no input: `options` can be omitted
+  const noInput = new UseMachine(host, { machine: toggleMachine });
+  noInput.options = undefined;
 
   // Events named like the keys JavaScript reads on its own are not on the proxies: `send` them
   const reservedMachine = setup({
