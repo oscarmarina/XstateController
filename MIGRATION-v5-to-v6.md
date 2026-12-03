@@ -3,7 +3,7 @@
 > This guide records the original migration from XState v5 (`^5.32.5`, commit `c9bb982`) to
 > v6 (`^6.0.0-alpha.59`). The v6 examples reflect the repository implementation at that time;
 > the v5 blocks are reconstructed reference versions. The package has since moved to
-> `xstate@^6.0.0-beta.7`; see [Current implementation notes](#7-current-implementation-notes).
+> `xstate@^6.0.0-beta.8`; see [Current implementation notes](#7-current-implementation-notes).
 
 ---
 
@@ -381,7 +381,7 @@ has since been removed from `package.json`.
 - Application code stopped using `@statelyai/inspect` (incompatible with xstate v6); the dependency has since been removed from the manifest.
 
 The dependency example above is the migration-time snapshot, not the current
-manifest. The current package uses `xstate@^6.0.0-beta.7` and no longer lists
+manifest. The current package uses `xstate@^6.0.0-beta.8` and no longer lists
 `@statelyai/inspect`.
 
 ---
@@ -389,7 +389,7 @@ manifest. The current package uses `xstate@^6.0.0-beta.7` and no longer lists
 ## 7. Current implementation notes
 
 These changes happened after the original alpha.59 migration examples (alpha.65 through
-beta.7). They describe the current repository implementation and should not be read as
+beta.8). They describe the current repository implementation and should not be read as
 differences that apply to every XState v6 release.
 
 ### Inspection events in alpha.65
@@ -590,6 +590,34 @@ on: {
 The types now match the runtime, which already delivered `feedback` to
 `'feedback.*'`: a handler that read `event.score` got `undefined` for it.
 
+### Changes in 6.0.0-beta.8
+
+The release notes
+(<https://github.com/statelyai/xstate/releases/tag/xstate%406.0.0-beta.8>)
+require no code changes here. Two of them reach `UseMachine` through the
+`createActor` options it passes on:
+
+- `input: undefined` is a compile-time error when the machine requires input,
+  in `createActor` and therefore in `UseMachine` (`options` in the
+  constructor and the `options` property). Before, it compiled and failed
+  when the machine read `input`.
+- An `onUnhandledEvent` callback in the actor options now replaces the
+  development warning for an event no transition handles, instead of running
+  next to it. Passed in `options`, it applies to every actor the controller
+  creates (on each connection, restored or not). The README documents it
+  next to `trigger`.
+
+Checked, with no change needed:
+
+- Actor failures are reported at most once, and a late subscription with an
+  `error` callback can suppress a pending report. `UseMachine` subscribes
+  before `start()`, so it is never late: with `onError` the error is handled,
+  without it XState reports it once.
+- Not used here: compound duration strings in delays (`'1h10m10s'`) and
+  timers beyond the native limit (the counter's delay returns milliseconds),
+  `getTransitionEntrySet` in `xstate/graph`, and the cheaper type checking
+  of `setup({ states })`.
+
 ### Required actor input in `UseMachine`
 
 Alpha.65 exports `RequiredActorOptionsKeys` and `RequiredActorOptionsFor` to
@@ -597,7 +625,8 @@ express when actor creation needs `{ input }` (or a persisted `{ snapshot }`).
 `xstate-lit/src/UseMachine.ts` applies those types to the controller constructor
 options and its `options` property. This makes a missing required input a
 compile-time error, including when the controller creates a fresh actor after
-the host reconnects.
+the host reconnects. Since 6.0.0-beta.8, `{ input: undefined }` is rejected
+too.
 
 The private `#createActor()` method contains one type assertion because
 TypeScript cannot resolve `createActor`'s conditional options signature while

@@ -246,6 +246,30 @@ describe('UseMachine', () => {
     warn.mockRestore();
   });
 
+  // Since xstate@6.0.0-beta.8 the callback replaces the development warning
+  it('reports an ignored event to `options.onUnhandledEvent`, also after a reconnection', () => {
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const onUnhandledEvent = vi.fn();
+    const controller = new UseMachine(stubHost(), {
+      machine: toggleMachine,
+      options: { onUnhandledEvent },
+    });
+    controller.hostConnected();
+
+    controller.trigger.INC();
+    // A new actor, created with the same options
+    controller.hostDisconnected();
+    controller.hostConnected();
+    controller.trigger.INC();
+
+    expect(onUnhandledEvent.mock.calls.map(([event, snapshot]) => [event, snapshot.value])).toEqual([
+      [{ type: 'INC' }, 'off'],
+      [{ type: 'INC' }, 'off'],
+    ]);
+    expect(warn).not.toHaveBeenCalled();
+    warn.mockRestore();
+  });
+
   it.each(['trigger', 'can', 'check'] as const)(
     '`%s` is not a thenable and ignores symbol keys',
     async (key) => {
@@ -880,6 +904,18 @@ export const typeChecks = (host: TestHost) => {
 
   // @ts-expect-error renamed to `onSnapshot`
   new UseMachine(host, { machine: toggleMachine, callback: () => {} });
+
+  // A machine that requires input: `options.input` is required, as in `createActor`
+  const inputMachine = setup({ schemas: { input: types<{ id: string }>() } }).createMachine({});
+  const withInput = new UseMachine(host, { machine: inputMachine, options: { input: { id: 'a' } } });
+  // @ts-expect-error `input` is required
+  new UseMachine(host, { machine: inputMachine });
+  // @ts-expect-error `input` is required
+  new UseMachine(host, { machine: inputMachine, options: {} });
+  // @ts-expect-error `undefined` is not the input (xstate@6.0.0-beta.8)
+  new UseMachine(host, { machine: inputMachine, options: { input: undefined } });
+  // @ts-expect-error also when the options are replaced
+  withInput.options = { input: undefined };
 
   // Events named like the keys JavaScript reads on its own are not on the proxies: `send` them
   const reservedMachine = setup({
