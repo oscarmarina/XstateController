@@ -1,11 +1,11 @@
-import type { AnyActorRef, SnapshotFrom, Subscription } from 'xstate';
+import type { AnyActorRef, EventObject, SnapshotFrom, Subscription } from 'xstate';
 import type { ReactiveController, ReactiveControllerHost } from 'lit';
 
 /**
- * What `UseSelector` needs from an actor: `getSnapshot` and `subscribe`. Any `ActorRef` (the type
- * XState recommends for consumers, such as `ActorRefFrom<typeof machine>`) or `Actor` fits.
+ * What `UseSelector` needs from an actor: `getSnapshot`, `subscribe` and `on`. Any `ActorRef` (the
+ * type XState recommends for consumers, such as `ActorRefFrom<typeof machine>`) or `Actor` fits.
  */
-export type ObservableActor = Pick<AnyActorRef, 'getSnapshot' | 'subscribe'>;
+export type ObservableActor = Pick<AnyActorRef, 'getSnapshot' | 'subscribe' | 'on'>;
 
 /**
  * The actor to observe: the actor itself, or a function that returns the current one, for an
@@ -76,6 +76,16 @@ const NONE: unique symbol = Symbol('none');
  * }
  * ```
  *
+ * To react to the events the actor emits (`enq.emit`), use `on(type, handler)`: the handlers
+ * follow the current actor and only receive events while the host is connected.
+ *
+ * ```ts
+ * constructor() {
+ *   super();
+ *   this.count.on('item.added', (event) => this.#announce(event.item));
+ * }
+ * ```
+ *
  * To send events, use the actor itself (`actor.send(...)`): the controller only observes.
  */
 export class UseSelector<TSource extends ActorSource, TSelected> implements ReactiveController {
@@ -83,10 +93,22 @@ export class UseSelector<TSource extends ActorSource, TSelected> implements Reac
   readonly #source: TSource;
   readonly #selector: (snapshot: SnapshotFrom<ActorOf<TSource>>) => TSelected;
   readonly #equalityFn: (a: TSelected, b: TSelected) => boolean;
+  /**
+   * Handles the events the actor emits (`enq.emit`), like `actor.on(type, handler)`, with `'*'`
+   * for every event. The handlers are kept by the controller: they receive the events of the
+   * current actor while the host is connected, also after a reconnection or when the function
+   * returns a different actor. Returns a subscription to remove the handler.
+   */
+  readonly on: ActorOf<TSource>['on'];
+  readonly #emittedHandlers = new Set<{
+    type: string;
+    handler: (event: EventObject) => void;
+  }>();
   #connected = false;
   /** The actor `#subscription` listens to. */
   #subscribed?: ObservableActor;
   #subscription?: Subscription;
+  #emittedSubscription?: Subscription;
   /** The value the host was last asked to render. */
   #selected: TSelected | undefined | typeof NONE = NONE;
 
@@ -97,6 +119,16 @@ export class UseSelector<TSource extends ActorSource, TSelected> implements Reac
     this.#source = actor;
     this.#selector = selector;
     this.#equalityFn = equalityFn;
+    // Typed by the actor's `on`; its emitted events do not resolve while generic
+    this.on = ((type: string, handler: (event: EventObject) => void): Subscription => {
+      const entry = { type, handler };
+      this.#emittedHandlers.add(entry);
+      return {
+        unsubscribe: () => {
+          this.#emittedHandlers.delete(entry);
+        },
+      };
+    }) as ActorOf<TSource>['on'];
     (this.host = host).addController(this);
   }
 
@@ -150,6 +182,7 @@ export class UseSelector<TSource extends ActorSource, TSelected> implements Reac
       // The actor's errors are its owner's: they are still reported as unhandled
       passive: true,
     });
+    this.#emittedSubscription = actor?.on('*', this.#onEmitted);
     // The value may have changed while disconnected, or the actor is a different one
     this.#compare();
   }
@@ -157,8 +190,26 @@ export class UseSelector<TSource extends ActorSource, TSelected> implements Reac
   #unsubscribe(): void {
     this.#subscription?.unsubscribe();
     this.#subscription = undefined;
+    this.#emittedSubscription?.unsubscribe();
+    this.#emittedSubscription = undefined;
     this.#subscribed = undefined;
   }
+
+  /** Delivers an event emitted by the current actor to the `on` handlers. */
+  #onEmitted = (event: EventObject): void => {
+    for (const { type, handler } of this.#emittedHandlers) {
+      if (type === '*' || type === event.type) {
+        // One failing handler does not keep the others from receiving the event
+        try {
+          handler(event);
+        } catch (error) {
+          setTimeout(() => {
+            throw error;
+          });
+        }
+      }
+    }
+  };
 
   /** Requests an update when the selected value is not the one the host was asked to render. */
   #compare = (): void => {

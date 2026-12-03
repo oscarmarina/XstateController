@@ -11,12 +11,22 @@ const cartMachine = setup({
       note: types<{ note: string }>(),
       fail: types<void>(),
     },
+    emitted: {
+      added: types<{ item: string }>(),
+      noted: types<{ note: string }>(),
+    },
   },
 }).createMachine({
   context: { items: [], note: '' },
   on: {
-    add: ({ context, event }) => ({ context: { items: [...context.items, event.item] } }),
-    note: ({ event }) => ({ context: { note: event.note } }),
+    add: ({ context, event }, enq) => {
+      enq.emit({ type: 'added', item: event.item });
+      return { context: { items: [...context.items, event.item] } };
+    },
+    note: ({ event }, enq) => {
+      enq.emit({ type: 'noted', note: event.note });
+      return { context: { note: event.note } };
+    },
     fail: () => {
       throw new Error('boom');
     },
@@ -256,6 +266,83 @@ describe('UseSelector', () => {
     });
   });
 
+  describe('emitted events: `on`', () => {
+    it('handles emitted events by type or with `*`, until unsubscribed', () => {
+      const actor = createCart();
+      const controller = new UseSelector(stubHost(), {
+        actor,
+        selector: (snapshot) => snapshot.context.items.length,
+      });
+      // Before the host connects: the handlers are kept by the controller
+      const added: string[] = [];
+      const all: string[] = [];
+      const subscription = controller.on('added', (event) => added.push(event.item));
+      controller.on('*', (event) => all.push(event.type));
+      controller.hostConnected();
+
+      actor.send({ type: 'add', item: 'a' });
+      actor.send({ type: 'note', note: 'n' });
+      subscription.unsubscribe();
+      actor.send({ type: 'add', item: 'b' });
+
+      expect(added).toEqual(['a']);
+      expect(all).toEqual(['added', 'noted', 'added']);
+    });
+
+    it('receives nothing while the host is disconnected, and again once connected', async () => {
+      const el = await mount(new CartBadge());
+      const added: string[] = [];
+      el.count.on('added', (event) => added.push(event.item));
+
+      el.remove();
+      cart.send({ type: 'add', item: 'while away' });
+      await mount(el);
+      cart.send({ type: 'add', item: 'back' });
+
+      expect(added).toEqual(['back']);
+      cart = createCart();
+    });
+
+    it('follows the actor the function returns', async () => {
+      const first = createCart();
+      const second = createCart();
+      const el = await mount(new CartNote());
+      const notes: string[] = [];
+      el.note.on('noted', (event) => notes.push(event.note));
+
+      el.actor = first;
+      await el.updateComplete;
+      first.send({ type: 'note', note: 'first' });
+      el.actor = second;
+      await el.updateComplete;
+      first.send({ type: 'note', note: 'ignored' });
+      second.send({ type: 'note', note: 'second' });
+
+      expect(notes).toEqual(['first', 'second']);
+    });
+
+    it('one failing handler does not keep the others from the event', () => {
+      vi.useFakeTimers();
+      const actor = createCart();
+      const controller = new UseSelector(stubHost(), {
+        actor,
+        selector: (snapshot) => snapshot.context.items.length,
+      });
+      const received: string[] = [];
+      controller.on('added', () => {
+        throw new Error('handler');
+      });
+      controller.on('added', (event) => received.push(event.item));
+      controller.hostConnected();
+
+      actor.send({ type: 'add', item: 'x' });
+
+      expect(received).toEqual(['x']);
+      expect(() => vi.runAllTimers()).toThrow('handler');
+      vi.useRealTimers();
+    });
+  });
+
   describe('an actor that finishes', () => {
     it('sees the stopped snapshot', () => {
       const actor = createCart();
@@ -311,6 +398,12 @@ export const typeChecks = (host: CartNote, ref: CartActor, maybe: () => CartActo
   // @ts-expect-error the function can return no actor
   const note: string = fromFunction.value;
   const maybeNote: string | undefined = fromFunction.value;
+
+  fixed.on('added', (event) => event.item.toUpperCase());
+  // @ts-expect-error unknown emitted event
+  fixed.on('nope', () => {});
+  // A function source: the events of the actor it returns
+  fromFunction.on('noted', (event) => event.note.toUpperCase());
 
   const always = new UseSelector(host, {
     actor: () => ref,

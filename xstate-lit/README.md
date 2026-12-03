@@ -511,7 +511,8 @@ class EditorPane extends LitElement {
 ```
 
 - `actor` accepts any `ActorRef`, the type XState recommends for consumers
-  (`ActorRefFrom<typeof machine>`): the controller only uses `getSnapshot` and `subscribe`.
+  (`ActorRefFrom<typeof machine>`): the controller only uses `getSnapshot`, `subscribe` and
+  `on`.
 - `value` is computed from the current actor's snapshot when read, so it is up to date in
   `render`, in `willUpdate` and after a reconnection. A change made while the host was
   disconnected is rendered when it connects again.
@@ -522,3 +523,43 @@ class EditorPane extends LitElement {
   selector that builds a new object or array on each call needs its own, or it re-renders on
   every snapshot.
 - It only observes: send events with the actor itself (`actor.send(...)`).
+
+#### Emitted events: `on`
+
+`on(type, handler)` handles the events the observed actor emits (`enq.emit`), with `'*'` for every
+event. It has the signature of `actor.on`, typed from the actor's `schemas.emitted`, and returns
+a subscription to remove the handler. Use it for things that happen once and are not in the
+snapshot, such as an alarm that was raised and has already gone away:
+
+```ts
+class AlarmLog extends LitElement {
+  alarms = new UseSelector(this, {
+    actor: plantActor,
+    selector: (snapshot) => snapshot.context.alarms,
+  });
+
+  log: string[] = [];
+
+  constructor() {
+    super();
+    this.alarms.on('alarm.cleared', ({ alarm }) => {
+      this.log = [`Cleared: ${alarm.message}`, ...this.log];
+      this.requestUpdate();
+    });
+  }
+}
+```
+
+Unlike `actor.on`, the handlers belong to the controller, not to the actor:
+
+- They can be added before the host connects, and are kept across reconnections.
+- They receive events only while the host is connected: what the actor emits meanwhile is not
+  delivered later. Keep in the actor's `context` what the element must show after being away.
+- They follow the actor a function source returns: events of the previous actor are no longer
+  received.
+- A handler that throws is reported as an uncaught error. The other handlers still receive the
+  event.
+
+There is no `dispatchEmitted`: several elements can observe the same actor, and each one would
+dispatch the same event. Dispatching an actor's events on an element is for the element that
+owns it (`UseMachine`).
