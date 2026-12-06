@@ -3,7 +3,7 @@
 > This guide records the original migration from XState v5 (`^5.32.5`, commit `c9bb982`) to
 > v6 (`^6.0.0-alpha.59`). The v6 examples reflect the repository implementation at that time;
 > the v5 blocks are reconstructed reference versions. The package has since moved to
-> `xstate@^6.0.0-beta.8`; see [Current implementation notes](#7-current-implementation-notes).
+> `xstate@^6.0.0-beta.11`; see [Current implementation notes](#7-current-implementation-notes).
 
 ---
 
@@ -381,7 +381,7 @@ has since been removed from `package.json`.
 - Application code stopped using `@statelyai/inspect` (incompatible with xstate v6); the dependency has since been removed from the manifest.
 
 The dependency example above is the migration-time snapshot, not the current
-manifest. The current package uses `xstate@^6.0.0-beta.8` and no longer lists
+manifest. The current package uses `xstate@^6.0.0-beta.11` and no longer lists
 `@statelyai/inspect`.
 
 ---
@@ -389,7 +389,7 @@ manifest. The current package uses `xstate@^6.0.0-beta.8` and no longer lists
 ## 7. Current implementation notes
 
 These changes happened after the original alpha.59 migration examples (alpha.65 through
-beta.8). They describe the current repository implementation and should not be read as
+beta.11). They describe the current repository implementation and should not be read as
 differences that apply to every XState v6 release.
 
 ### Inspection events in alpha.65
@@ -617,6 +617,49 @@ Checked, with no change needed:
   timers beyond the native limit (the counter's delay returns milliseconds),
   `getTransitionEntrySet` in `xstate/graph`, and the cheaper type checking
   of `setup({ states })`.
+
+### Changes in 6.0.0-beta.9 to 6.0.0-beta.11
+
+The release notes
+(<https://github.com/statelyai/xstate/releases/tag/xstate%406.0.0-beta.9>,
+<https://github.com/statelyai/xstate/releases/tag/xstate%406.0.0-beta.10>,
+<https://github.com/statelyai/xstate/releases/tag/xstate%406.0.0-beta.11>)
+require no code changes here.
+
+#### Invariants and `ensures` (beta.9, experimental)
+
+A machine can declare `invariants` at its root, checked on every settled
+snapshot, and a transition function can return `ensures`, checked on its
+before and after snapshots. A failed check throws a `ContractViolationError`
+(`kind`, `assertion`), also in production builds. What it means for
+`UseMachine`, checked with a test:
+
+- `can.X()` and `check.X()` do not evaluate them: an event that breaks an
+  invariant is still `true` / `'accepted'`.
+- Sending it puts the actor in `'error'`: `onError` receives the
+  `ContractViolationError`, and a new actor is created when the host
+  connects again (with `'restore'` too: an actor in `'error'` restarts).
+- An initial context, or a snapshot given to `restoreActor`, that breaks an
+  invariant creates the actor in `'error'`.
+
+They are assertions against bugs, not rules for the UI: the counter's limits
+and the feedback form's required comment stay as `reject([...])`, which `can`
+and `check` see. Neither machine uses them. For an actor observed with
+`UseSelector`, nobody restarts it: a broken invariant leaves a shared actor in
+`'error'` for every observer.
+
+#### Other changes
+
+Not used here:
+
+- `invoke.input` typing next to `onDone` (beta.9): neither machine invokes.
+- A smaller `xstate` bundle (beta.9), with no API change.
+- `machineFromJSON` keeps `__proto__` keys (beta.10).
+- `assertEvent` narrows generic event parameters (beta.11): the machines
+  handle each event by name.
+- A literal `always` with no target throws in `xstate/fsm` (beta.11).
+- `getPersistedSnapshot()` keeps a child whose id is `__proto__` (beta.11).
+  `reconnect: 'restore'` uses it, but no child here has that id.
 
 ### Required actor input in `UseMachine`
 

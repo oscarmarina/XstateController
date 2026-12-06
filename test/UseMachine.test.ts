@@ -247,6 +247,55 @@ describe('UseMachine', () => {
   });
 
   // Since xstate@6.0.0-beta.8 the callback replaces the development warning
+  // xstate@6.0.0-beta.9 (experimental): invariants and `ensures` are assertions against bugs,
+  // not rules for the UI. `can` and `check` do not evaluate them: refuse events with `reject`
+  it('`can` and `check` do not evaluate invariants or `ensures`: a violation errors the actor', () => {
+    const contractMachine = setup({
+      schemas: {
+        context: types<{ n: number }>(),
+        events: { dec: types<void>(), double: types<void>() },
+      },
+    }).createMachine({
+      id: 'contract',
+      context: { n: 0 },
+      invariants: { nonNegative: ({ snapshot }) => snapshot.context.n >= 0 },
+      on: {
+        dec: ({ context }) => ({ context: { n: context.n - 1 } }),
+        double: ({ context }) => ({
+          context: { n: context.n * 2 + 1 },
+          ensures: { doubles: ({ before, after }) => after.context.n === before.context.n * 2 },
+        }),
+      },
+    });
+    const onError = vi.fn();
+    const controller = new UseMachine(stubHost(), { machine: contractMachine, onError });
+    controller.hostConnected();
+
+    expect(controller.can.dec()).toBe(true);
+    expect(controller.check.dec()).toEqual({ status: 'accepted' });
+    expect(controller.can.double()).toBe(true);
+
+    controller.trigger.dec();
+    expect(controller.snapshot.status).toBe('error');
+    expect(onError).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'ContractViolationError',
+        kind: 'invariant',
+        assertion: 'nonNegative',
+      }),
+    );
+    expect(controller.can.double()).toBe(false);
+
+    // A new actor on reconnection; an `ensures` violation errors it the same way
+    controller.hostDisconnected();
+    controller.hostConnected();
+    expect(controller.snapshot.status).toBe('active');
+    controller.trigger.double();
+    expect(onError).toHaveBeenLastCalledWith(
+      expect.objectContaining({ kind: 'ensures', assertion: 'doubles' }),
+    );
+  });
+
   it('reports an ignored event to `options.onUnhandledEvent`, also after a reconnection', () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     const onUnhandledEvent = vi.fn();

@@ -197,6 +197,12 @@ if (result.status === 'rejected') {
 Like `can`, `check` does not run the transition: no effects, no emitted events. `'partial'`
 means other parallel regions accept the event.
 
+Neither `can` nor `check` evaluates machine `invariants` or a transition's `ensures` (xstate
+`6.0.0-beta.9`, experimental). Those are assertions against bugs: an event that breaks one is
+still `accepted`, and sending it puts the actor in `'error'` with a `ContractViolationError`
+(`onError` receives it, and a new actor is created when the host connects again). Refuse the
+events the UI must not send with `reject([...])`, which `can` and `check` do see.
+
 `snapshot`, `actor`, `send`, `trigger`, `can` and `check` are available as soon as the
 controller is created, before the host is connected (see
 [Machines whose input comes from a property](#machines-whose-input-comes-from-a-property) for a
