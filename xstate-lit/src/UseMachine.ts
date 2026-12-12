@@ -33,7 +33,7 @@ type ControllerActorOptions<TMachine extends AnyStateMachine> = [
  * Keys JavaScript reads on its own (`await`, `JSON.stringify`, `Object.prototype` methods): the
  * proxies never treat them as events, so an event with one of these names is sent with `send`.
  */
-type NotEventKey = keyof Object | 'then' | 'toJSON';
+type NotEventKey = keyof typeof Object.prototype | 'then' | 'toJSON';
 
 /**
  * `controller.trigger`: one typed sender per event type, from `schemas.events`. Same signatures
@@ -133,203 +133,43 @@ export type UseMachineOptions<TMachine extends AnyStateMachine> = {
 /**
  * # UseMachine
  *
- * ![Lit](https://img.shields.io/badge/lit-3.0.0-blue.svg)
+ * A Lit Reactive Controller for a component that **owns** an XState v6 state machine.
  *
- * ### Connect XState machines with Lit
- * The UseMachine is a Lit Reactive Controller that is specifically designed to facilitate an integration with XState. This controller provides the capability to subscribe to an XState actor. It also calls `onSnapshot` with every state change.
+ * - Creates the actor eagerly in the constructor so `snapshot`, `actor`, `send`, `trigger`, `can`
+ *   and `check` are available even before the element connects.
+ * - Starts the actor on `hostConnected`, requests a host re-render on each new snapshot, and
+ *   stops the actor on `hostDisconnected`.
+ * - Because stopped XState actors cannot restart, creates a new actor when reconnected: from the
+ *   initial state (`reconnect: 'restart'`, default) or from the persisted snapshot
+ *   (`reconnect: 'restore'`, preserving `context`, state value, children and timer deadlines).
+ * - Exposes stable `trigger`, `can` and `check` proxies and persistent `on` listeners that always
+ *   follow the current actor across reconnections, plus optional `dispatchEmitted` to re-dispatch
+ *   machine emitted events (`schemas.emitted`) as DOM `CustomEvent`s on the host.
  *
- * - [xstate v6](https://stately.ai/docs/installation)
- * - [xstate v6 - examples](https://stately.ai/docs/examples)
- *
- * <hr>
- *
- * ### Demo
- *
- * [![Open in StackBlitz](https://developer.stackblitz.com/img/open_in_stackblitz.svg)](https://stackblitz.com/github/oscarmarina/blockquote-web-components/tree/main/packages/controllers/blockquote-controller-xstate)
- *
- * [![Open in Stately.ai](https://img.shields.io/badge/Open%20in%20Stately.ai-black.svg)](https://stately.ai/registry/editor/154a7a42-9338-4cc0-8c0c-131c859d8349)
- *
- * ### Usage
- *
- * ***counterMachine.ts***
+ * *(To observe an actor owned elsewhere without starting or stopping it, use `UseSelector`.)*
  *
  * ```ts
- * import { setup, types } from 'xstate';
- *
- * const counterSetup = setup({
- *   // v6: `schemas` (Standard Schema). `types<T>()` is type-only, no runtime validation.
- *   // Zod, Valibot, ArkType... can be used instead to validate at runtime.
- *   schemas: {
- *     context: types<{ counter: number }>(),
- *     events: {
- *       INC: types<void>(),
- *       DEC: types<void>(),
- *       TOGGLE: types<void>(),
- *     },
- *     // The element's public events, dispatched on the host with `dispatchEmitted`
- *     emitted: {
- *       counterchange: types<{ counter: number }>(),
- *     },
- *   },
- *   guards: {
- *     canIncrement: ({ context }) => context.counter < 10,
- *     canDecrement: ({ context }) => context.counter > 0,
- *   },
- *   delays: {
- *     backoff: ({ context }) => context.counter * 1000,
- *   },
- * });
- *
- * export const counterMachine = counterSetup.createMachine({
- *   context: { counter: 0 },
- *   initial: 'enabled',
- *   states: {
- *     enabled: {
- *       on: {
- *         // Transition functions (typed from `schemas`): return the next `context`, or
- *         // `undefined` to ignore the event. The guard comes first: a function that calls
- *         // `enq` handles the event even when it returns nothing.
- *         INC: ({ context, guards }, enq) => {
- *           if (!guards.canIncrement({ context })) {
- *             return undefined;
- *           }
- *           const counter = context.counter + 1;
- *           enq.emit({ type: 'counterchange', counter });
- *           return { context: { counter } };
- *         },
- *         DEC: ({ context, guards }, enq) => {
- *           if (!guards.canDecrement({ context })) {
- *             return undefined;
- *           }
- *           const counter = context.counter - 1;
- *           enq.emit({ type: 'counterchange', counter });
- *           return { context: { counter } };
- *         },
- *         // v6 types do not accept the string shorthand (`TOGGLE: 'disabled'`)
- *         TOGGLE: { target: 'disabled' },
- *       },
- *     },
- *     disabled: {
- *       after: {
- *         backoff: { target: 'enabled' },
- *       },
- *       on: {
- *         TOGGLE: { target: 'enabled' },
- *       },
- *     },
- *   },
- * });
- * ```
- *
- * **`new UseMachine(this, {machine, options, onSnapshot, onError, reconnect, dispatchEmitted})`**
- *
- * - `this`: the host component (a Lit `ReactiveControllerHost`, usually the `LitElement` itself).
- * - `machine` (required): the XState machine.
- * - `options`: `createActor` options (`input`, `inspect`, ...). Optional, unless the machine
- *   requires input: then `{input}` must be provided, as when calling `createActor`.
- * - `onSnapshot` (optional): called with every new snapshot: the first one on each connection
- *   and the last one (`snapshot.status === 'stopped'`) when the host is disconnected.
- * - `onError` (optional): called when the actor errors (the `'error'` snapshot is also sent to
- *   `onSnapshot`). If omitted, XState reports the error as unhandled, unless another subscriber
- *   of the actor handles it.
- * - `reconnect` (optional): `'restart'` (default) or `'restore'`, what the new actor starts from
- *   when the host is connected again.
- * - `dispatchEmitted` (optional): dispatch the events the machine emits as DOM events on the
- *   host. `true` uses `{ composed: true }`.
- *
- * ***Machine with required input***
- *
- * ```ts
- * const userMachine = setup({
- *   schemas: {
- *     input: types<{ userId: string }>(),
- *     context: types<{ userId: string }>(),
- *   },
- * }).createMachine({
- *   context: ({ input }) => ({ userId: input.userId }),
- * });
- *
- * new UseMachine(this, { machine: userMachine }); // type error: `input` is required
- * new UseMachine(this, { machine: userMachine, options: { input: { userId: '123' } } });
- * ```
- *
- * Machines whose input accepts `undefined` (or that declare no input) can omit `options`.
- *
- * The actor is created in the constructor, so `snapshot`, `actor`, `send`, `trigger`, `can` and
- * `check` are available before the host is connected. It is started on `hostConnected` and stopped on
- * `hostDisconnected`; a new actor is created if the host is connected again. With
- * `reconnect: 'restore'` it resumes the state the previous actor had (pending timers keep their
- * deadlines); by default (`'restart'`) it starts from the initial state.
- *
- * ***xstate-counter.js***
- *
- * ```javascript
  * import { html, LitElement } from 'lit';
  * import { UseMachine } from '@xstate/lit';
  * import { counterMachine } from './counterMachine.js';
- * import { styles } from './styles/xstate-counter-styles.css.js';
  *
- * export class XstateCounter extends LitElement {
- *   static styles = [styles];
+ * export class CounterElement extends LitElement {
+ *   counter = new UseMachine(this, {
+ *     machine: counterMachine,
+ *     reconnect: 'restore',
+ *     dispatchEmitted: true,
+ *   });
  *
- *   constructor() {
- *     super();
- *     // The controller re-renders the host on every snapshot. The machine emits the element's
- *     // public events, and `dispatchEmitted` dispatches them on it: `counterchange` with
- *     // `detail: {counter}`, `{composed: true}` (listen on the element, or capture).
- *     this.counterController = new UseMachine(this, {
- *       machine: counterMachine,
- *       // Moving the element in the DOM keeps its state
- *       reconnect: 'restore',
- *       dispatchEmitted: true,
- *       options: {
- *         inspect: this._inspectEvents,
- *       },
- *     });
- *   }
- *
- *   // xstate v6 inspection events: '@xstate.actor' | '@xstate.transition'
- *   _inspectEvents = (inspEvent) => {
- *     console.info('inspect event', inspEvent);
- *   };
- *
- *   get #disabled() {
- *     return this.counterController.snapshot.matches('disabled');
- *   }
- *
- *   render() {
- *     // `can.X()`: `false` when the event would be ignored (guards, `disabled` state) or the
- *     // actor has finished. `trigger` and `can` always target the current actor.
- *     const { can, trigger, snapshot } = this.counterController;
+ *   override render() {
+ *     const { can, trigger, snapshot } = this.counter;
  *     return html`
- *       <slot></slot>
- *       <div data-disabled="${this.#disabled}">
- *         <span>
- *           <button
- *             ?disabled="${!can.INC()}"
- *             data-counter="increment"
- *             \@click=${() => trigger.INC()}>
- *             Increment
- *           </button>
- *           <button
- *             ?disabled="${!can.DEC()}"
- *             data-counter="decrement"
- *             \@click=${() => trigger.DEC()}>
- *             Decrement
- *           </button>
- *         </span>
- *         <p>${snapshot.context.counter}</p>
- *       </div>
- *       <div>
- *         <button \@click=${() => trigger.TOGGLE()}>
- *           ${this.#disabled ? 'Enabled counter' : 'Disabled counter'}
- *         </button>
- *       </div>
+ *       <span>${snapshot.context.counter}</span>
+ *       <button ?disabled=${!can.INC()} @click=${() => trigger.INC()}>+</button>
+ *       <button ?disabled=${!can.DEC()} @click=${() => trigger.DEC()}>-</button>
  *     `;
  *   }
  * }
  * ```
- * <hr>
  */
 export class UseMachine<
   TMachine extends AnyStateMachine,
@@ -386,8 +226,10 @@ export class UseMachine<
   readonly check: ControllerCheck<TMachine>;
   /**
    * Handles events the machine emits (`enq.emit`), like `actor.on(type, handler)`, with `'*'` for
-   * every event. Unlike `actor.on`, whose handlers are removed when the actor stops, the handler
-   * keeps receiving events from the actors created when the host is connected again.
+   * every emitted event and `'xstate.rejection'` when a transition refuses an event with
+   * `reject(...)` (`'*'` does not receive it, as in `actor.on`). Unlike `actor.on`, whose handlers
+   * are removed when the actor stops, the handler keeps receiving events from the actors created
+   * when the host is connected again.
    */
   readonly on: Actor<TMachine>['on'];
   /** `dispatchEmitted` resolved to an `EventInit`, or `undefined` when it is off. */
@@ -397,6 +239,7 @@ export class UseMachine<
     handler: (event: EventObject) => void;
   }>();
   #emittedSubscription?: Subscription;
+  #rejectionSubscription?: Subscription;
   /**
    * Whether the current actor was started. Before `start()`, `stop()` would leave a snapshot that
    * still reads `'active'` on an actor that cannot start: `stopService` does nothing instead.
@@ -544,16 +387,10 @@ export class UseMachine<
     }
   };
 
-  /** Delivers an event emitted by the current actor to the DOM and to `on` handlers. */
-  #onEmitted = (event: EventObject): void => {
-    if (this.#dispatchInit) {
-      const { type, ...detail } = event;
-      (this.host as unknown as EventTarget).dispatchEvent(
-        new CustomEvent(type, { ...this.#dispatchInit, detail }),
-      );
-    }
+  /** Delivers an event to the matching `on` handlers; `wildcard` also matches `'*'`. */
+  #notifyHandlers(event: EventObject, wildcard: boolean): void {
     for (const { type, handler } of this.#emittedHandlers) {
-      if (type === '*' || type === event.type) {
+      if ((wildcard && type === '*') || type === event.type) {
         // One failing handler does not keep the others from receiving the event
         try {
           handler(event);
@@ -564,6 +401,25 @@ export class UseMachine<
         }
       }
     }
+  }
+
+  /** Delivers an event emitted by the current actor to the DOM and to `on` handlers. */
+  #onEmitted = (event: EventObject): void => {
+    if (this.#dispatchInit) {
+      const { type, ...detail } = event;
+      (this.host as unknown as EventTarget).dispatchEvent(
+        new CustomEvent(type, { ...this.#dispatchInit, detail }),
+      );
+    }
+    this.#notifyHandlers(event, true);
+  };
+
+  /**
+   * `actor.on('*', ...)` skips the built-in `xstate.rejection` event: listen for it by name and
+   * deliver it only to `'xstate.rejection'` handlers (not `'*'`, not `dispatchEmitted`).
+   */
+  #onRejection = (event: EventObject): void => {
+    this.#notifyHandlers(event, false);
   };
 
   /**
@@ -598,6 +454,7 @@ export class UseMachine<
 
     // Before `start()`: the initial state's entry may emit
     this.#emittedSubscription = actorRef.on('*', this.#onEmitted);
+    this.#rejectionSubscription = actorRef.on('xstate.rejection', this.#onRejection);
     // New session: always notify the first snapshot.
     this.currentSnapshot = undefined;
     this.subscription = actorRef.subscribe({
@@ -643,6 +500,8 @@ export class UseMachine<
     this.unsubscribe();
     this.#emittedSubscription?.unsubscribe();
     this.#emittedSubscription = undefined;
+    this.#rejectionSubscription?.unsubscribe();
+    this.#rejectionSubscription = undefined;
   }
 
   hostConnected(): void {

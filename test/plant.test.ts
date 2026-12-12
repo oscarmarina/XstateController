@@ -302,12 +302,12 @@ describe('feed-plant', () => {
     query(alarms, 'li button').click();
     await settled(el);
     expect(query(badge, 'output').textContent).toBe('0');
-    expect(query(sensors, 'li.alarm').textContent).toContain('Conditioner');
-    expect(query(alarms, 'li em').textContent).toBe('(acknowledged, still active)');
+    expect(query(sensors, 'li.alarm').textContent).toContain('Conditioner temperature');
+    expect(query(alarms, 'li em').textContent).toBe('Acknowledged; still active');
 
     plant.send(reading(NORMAL));
     await settled(el);
-    expect(query(alarms, 'p').textContent).toBe('No alarms.');
+    expect(query(alarms, '.empty').textContent).toContain('No active alarms.');
 
     plant.send(reading({ conditionerTemp: 80, millLoad: 95 }));
     await settled(el);
@@ -328,12 +328,15 @@ describe('feed-plant', () => {
     query(alarms, 'li button').click();
     plant.send(reading(NORMAL));
     await settled(el);
-    expect(log()).toEqual(['Cleared: Conditioner above 88 °C', 'Raised: Conditioner above 88 °C']);
+    expect(log()).toEqual([
+      'Cleared: Conditioner above 88 °C',
+      'Raised: Conditioner above 88 °C',
+    ]);
 
     // Moved out of the page: what happens meanwhile is not received
     alarms.remove();
     plant.send(reading(HOT));
-    el.shadowRoot?.querySelector('.grid')?.append(alarms);
+    el.shadowRoot?.querySelector('.overview')?.append(alarms);
     plant.send({ type: 'alarm.acknowledge', id: plant.getSnapshot().context.alarms[0].id });
     plant.send(reading(NORMAL));
     await settled(el);
@@ -367,7 +370,7 @@ describe('feed-plant', () => {
     const card = cards(el).at(-1)!;
     expect(cards(el)).toHaveLength(count + 1);
     expect(card.actor).toBe(plant.getSnapshot().context.batches.at(-1));
-    expect(query(card, 'strong').textContent).toContain('Layer mash');
+    expect(query(card, '.formula').textContent).toContain('Layer mash');
   });
 
   it('a card shows only the actions its batch accepts, and re-renders alone', async () => {
@@ -383,7 +386,7 @@ describe('feed-plant', () => {
 
     query(card, '[data-action="start"]').click();
     await settled(el);
-    expect(query(card, '.phase').textContent).toBe('dosing');
+    expect(query(card, '.phase').textContent).toBe('Dosing');
     expect(actions()).toEqual([]);
 
     vi.advanceTimersByTime(PHASE_MS * 4);
@@ -394,7 +397,7 @@ describe('feed-plant', () => {
     await settled(el);
     query(card, '[data-action="discard"]').click();
     await settled(el);
-    expect(query(card, '.phase').textContent).toBe('discarded');
+    expect(query(card, '.phase').textContent).toBe('Discarded');
     expect(el.renders).toBe(listRenders);
     vi.useRealTimers();
 

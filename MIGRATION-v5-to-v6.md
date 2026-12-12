@@ -3,7 +3,7 @@
 > This guide records the original migration from XState v5 (`^5.32.5`, commit `c9bb982`) to
 > v6 (`^6.0.0-alpha.59`). The v6 examples reflect the repository implementation at that time;
 > the v5 blocks are reconstructed reference versions. The package has since moved to
-> `xstate@^6.0.0-beta.11`; see [Current implementation notes](#7-current-implementation-notes).
+> `xstate@^6.0.0-beta.12`; see [Current implementation notes](#7-current-implementation-notes).
 
 ---
 
@@ -381,7 +381,7 @@ has since been removed from `package.json`.
 - Application code stopped using `@statelyai/inspect` (incompatible with xstate v6); the dependency has since been removed from the manifest.
 
 The dependency example above is the migration-time snapshot, not the current
-manifest. The current package uses `xstate@^6.0.0-beta.11` and no longer lists
+manifest. The current package uses `xstate@^6.0.0-beta.12` and no longer lists
 `@statelyai/inspect`.
 
 ---
@@ -389,7 +389,7 @@ manifest. The current package uses `xstate@^6.0.0-beta.11` and no longer lists
 ## 7. Current implementation notes
 
 These changes happened after the original alpha.59 migration examples (alpha.65 through
-beta.11). They describe the current repository implementation and should not be read as
+beta.12). They describe the current repository implementation and should not be read as
 differences that apply to every XState v6 release.
 
 ### Inspection events in alpha.65
@@ -660,6 +660,40 @@ Not used here:
 - A literal `always` with no target throws in `xstate/fsm` (beta.11).
 - `getPersistedSnapshot()` keeps a child whose id is `__proto__` (beta.11).
   `reconnect: 'restore'` uses it, but no child here has that id.
+
+### Changes in 6.0.0-beta.12
+
+The release notes
+(<https://github.com/statelyai/xstate/releases/tag/xstate%406.0.0-beta.12>)
+report transition rejections after an event is sent:
+
+- A machine emits the built-in `xstate.rejection` event (`{ event, rejections }`)
+  each time it refuses an event with `reject(...)`, typed on `Actor.on` from
+  `schemas.rejections` and `schemas.events`. XState excludes it from `'*'`
+  listeners (`actor.on('*', ...)` only receives the machine's own emitted
+  events) and from `EmittedFrom<TMachine>`, so `EmittedEventMap` is unchanged.
+  Both `UseMachine` and `UseSelector` now subscribe to `actor.on('xstate.rejection', ...)`
+  next to `'*'` and deliver it only to `'xstate.rejection'` handlers (never to
+  `'*'` or `dispatchEmitted`), keeping those handlers across reconnections and
+  actor changes. Note that in beta.12 XState declares the `'xstate.rejection'`
+  overload on `Actor`, not yet on `ActorRef`, so `UseSelector.on('xstate.rejection', ...)`
+  is typed when observing an `Actor` (such as `plant`).
+- `createActor` (and `restoreActor`) accepts an `onRejection(event, rejections, snapshot)`
+  callback in `ActorOptions`, with the same typed `{ source, reasons }` groups
+  as `snapshot.check(event)`. Passed in `UseMachine`'s `options`, it applies to
+  every actor the controller creates (`'restart'` and `'restore'`).
+- `@xstate.transition` inspection events carry a `rejections` field (empty when
+  nothing rejected the event), visible in `CounterElement`'s `inspect` handler.
+
+Other changes do not require changes here:
+
+- `invoke.onRejection` (`xstate.rejection.actor`, with `relayRejections` kept
+  across `getPersistedSnapshot()` / `restoreActor`), `enq.listen(child, 'xstate.rejection', mapper)`,
+  and `xstate.rejection` effects in pure `transition(...)` / `systemTransition(...)`.
+- A clearer development error when persisting an inline `enq.spawn(...)` actor
+  instead of a source registered in `actors`. `plantMachine` spawns
+  `batchMachine` inline, which is fine because `plant` is a module-level actor
+  and is not persisted.
 
 ### Required actor input in `UseMachine`
 

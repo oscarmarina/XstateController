@@ -689,6 +689,80 @@ describe('UseMachine', () => {
       expect(fromActor).toEqual([]);
     });
 
+    it('`on("xstate.rejection", ...)` receives rejections across reconnections, not `*` or `dispatchEmitted`', async () => {
+      class RejectionHost extends LitElement {
+        controller = new UseMachine(this, {
+          machine: toggleMachine,
+          reconnect: 'restore',
+          dispatchEmitted: true,
+        });
+      }
+      customElements.define('rejection-host', RejectionHost);
+      const host = await mount(new RejectionHost());
+      const rejections: { eventType: string; max: number }[] = [];
+      const wildcard: string[] = [];
+      const domRejection = vi.fn();
+      const sub = host.controller.on('xstate.rejection', ({ event, rejections: groups }) => {
+        rejections.push({ eventType: event.type, max: groups[0].reasons[0].max });
+      });
+      host.controller.on('*', (event) => wildcard.push(event.type));
+      host.addEventListener('xstate.rejection', domRejection);
+
+      host.controller.trigger.TOGGLE();
+      host.controller.trigger.INC();
+      host.controller.trigger.INC();
+      // `can` and `check` evaluate without emitting `xstate.rejection`
+      expect(host.controller.can.INC()).toBe(false);
+      expect(host.controller.check.INC().status).toBe('rejected');
+      expect(rejections).toEqual([]);
+
+      host.controller.trigger.INC();
+      expect(rejections).toEqual([{ eventType: 'INC', max: 2 }]);
+      expect(wildcard).toEqual(['incremented', 'incremented']);
+      expect(domRejection).not.toHaveBeenCalled();
+
+      // Keeps receiving rejections from the new actor created on reconnect
+      host.remove();
+      await mount(host);
+      host.controller.trigger.INC();
+      expect(rejections).toEqual([
+        { eventType: 'INC', max: 2 },
+        { eventType: 'INC', max: 2 },
+      ]);
+
+      sub.unsubscribe();
+      host.controller.trigger.INC();
+      expect(rejections).toHaveLength(2);
+    });
+
+    it('passes `options.onRejection` to fresh and restored actors on reconnect', async () => {
+      const seen: number[] = [];
+      class OnRejectionHost extends LitElement {
+        controller = new UseMachine(this, {
+          machine: toggleMachine,
+          reconnect: 'restore',
+          options: {
+            onRejection: (_event, rejections) => {
+              seen.push(rejections[0].reasons[0].max);
+            },
+          },
+        });
+      }
+      customElements.define('on-rejection-host', OnRejectionHost);
+      const host = await mount(new OnRejectionHost());
+
+      host.controller.trigger.TOGGLE();
+      host.controller.trigger.INC();
+      host.controller.trigger.INC();
+      host.controller.trigger.INC();
+      expect(seen).toEqual([2]);
+
+      host.remove();
+      await mount(host);
+      host.controller.trigger.INC();
+      expect(seen).toEqual([2, 2]);
+    });
+
     it('one failing `on` handler does not keep the others from the event', async () => {
       vi.useFakeTimers();
       const host = await mount(new TestHost());
@@ -948,6 +1022,23 @@ export const typeChecks = (host: TestHost) => {
   }
 
   host.controller.on('renamed', (event) => event.label.toUpperCase());
+  host.controller.on('xstate.rejection', ({ event, rejections }) => {
+    const max: number = rejections[0].reasons[0].max;
+    if (event.type === 'RENAME') {
+      const label: string = event.label;
+      void label;
+    }
+    void max;
+  });
+  new UseMachine(host, {
+    machine: toggleMachine,
+    options: {
+      onRejection: (_event, rejections) => {
+        const max: number = rejections[0].reasons[0].max;
+        void max;
+      },
+    },
+  });
   // @ts-expect-error unknown emitted event
   host.controller.on('nope', () => {});
 

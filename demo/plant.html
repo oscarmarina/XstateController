@@ -1,30 +1,80 @@
 <!doctype html>
 <html lang="en">
   <head>
-    <title>Demo - feed-plant</title>
+    <title>Feed Mill · Demo</title>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <link rel="icon" href="data:image/x-icon;base64,B" />
-    <meta name="description" content="feed-plant" />
+    <meta
+      name="description"
+      content="Feed mill operations dashboard for sensors, alarms, and production batches."
+    />
+    <meta name="theme-color" content="#f3f6f2" />
     <style>
-      html,
+      :root {
+        color-scheme: light;
+        font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI",
+          sans-serif;
+        color: #1d2b24;
+        background: #f3f6f2;
+        font-synthesis: none;
+        text-rendering: optimizeLegibility;
+        -webkit-font-smoothing: antialiased;
+        -moz-osx-font-smoothing: grayscale;
+      }
+      * {
+        box-sizing: border-box;
+      }
       body {
-        height: 100%;
+        min-width: 320px;
+        min-height: 100vh;
         margin: 0;
-        font-family: sans-serif;
+        background:
+          radial-gradient(ellipse at 12% 0%, #e5eee5 0, transparent 36rem),
+          #f3f6f2;
       }
-      body {
-        background: #eaeaea;
+      .page {
+        width: min(100% - 2rem, 80rem);
+        margin-inline: auto;
+        padding-block: clamp(1.25rem, 4vw, 3rem);
       }
-      :not(:defined) {
-        visibility: hidden;
+      .demo-nav {
+        margin-bottom: 1.5rem;
+      }
+      .demo-nav a {
+        color: #52635a;
+        font-size: 0.875rem;
+        font-weight: 600;
+        text-decoration: none;
+      }
+      .demo-nav a:hover {
+        color: #237a57;
+        text-decoration: underline;
+        text-underline-offset: 0.2em;
+      }
+      .demo-nav a:focus-visible {
+        outline: 3px solid #8cc9a5;
+        outline-offset: 4px;
+        border-radius: 2px;
+      }
+      feed-plant {
+        display: block;
+      }
+      @media (max-width: 480px) {
+        .page {
+          width: min(100% - 1.25rem, 80rem);
+        }
       }
     </style>
   </head>
   <body>
-    <feed-plant>
-      <a href="./index.html">View feedback demo</a>
-    </feed-plant>
+    <div class="page">
+      <nav class="demo-nav" aria-label="Demo navigation">
+        <a href="./index.html">← Back to demos</a>
+      </nav>
+      <main>
+        <feed-plant></feed-plant>
+      </main>
+    </div>
     <script src="./plant.js" type="module"></script>
   </body>
 </html>

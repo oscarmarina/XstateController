@@ -15,11 +15,17 @@ const cartMachine = setup({
       added: types<{ item: string }>(),
       noted: types<{ note: string }>(),
     },
+    rejections: {
+      'item.empty': types<void>(),
+    },
   },
 }).createMachine({
   context: { items: [], note: '' },
   on: {
-    add: ({ context, event }, enq) => {
+    add: ({ context, event, reject }, enq) => {
+      if (!event.item) {
+        return reject([{ type: 'item.empty' }]);
+      }
       enq.emit({ type: 'added', item: event.item });
       return { context: { items: [...context.items, event.item] } };
     },
@@ -341,6 +347,45 @@ describe('UseSelector', () => {
       expect(() => vi.runAllTimers()).toThrow('handler');
       vi.useRealTimers();
     });
+
+    it('handles `xstate.rejection` without delivering it to `*`, and follows reconnections and new actors', async () => {
+      const first = createCart();
+      const second = createCart();
+      let current = first;
+      const host = stubHost();
+      const controller = new UseSelector(host, {
+        actor: () => current,
+        selector: (snapshot) => snapshot.context.items.length,
+      });
+      const reasons: string[] = [];
+      const wildcard: string[] = [];
+      const sub = controller.on('xstate.rejection', ({ rejections }) => {
+        reasons.push(rejections[0].reasons[0].type);
+      });
+      controller.on('*', (event) => wildcard.push(event.type));
+      controller.hostConnected();
+
+      first.send({ type: 'add', item: '' });
+      expect(reasons).toEqual(['item.empty']);
+      expect(wildcard).toEqual([]);
+
+      // Nothing received while disconnected
+      controller.hostDisconnected();
+      first.send({ type: 'add', item: '' });
+      expect(reasons).toEqual(['item.empty']);
+
+      // Reconnects and follows a new actor returned by the function
+      controller.hostConnected();
+      current = second;
+      controller.hostUpdate();
+      first.send({ type: 'add', item: '' });
+      second.send({ type: 'add', item: '' });
+      expect(reasons).toEqual(['item.empty', 'item.empty']);
+
+      sub.unsubscribe();
+      second.send({ type: 'add', item: '' });
+      expect(reasons).toHaveLength(2);
+    });
   });
 
   describe('an actor that finishes', () => {
@@ -422,6 +467,16 @@ export const typeChecks = (host: CartNote, ref: CartActor, maybe: () => CartActo
     // @ts-expect-error `equalityFn` compares numbers, the selector returns `string[]`
     selector: (snapshot) => snapshot.context.items,
     equalityFn: (a: number, b: number) => a === b,
+  });
+
+  // On an `Actor` (`createActor`), `on('xstate.rejection', ...)` is typed from `schemas.rejections`
+  const concrete = new UseSelector(host, {
+    actor: createCart(),
+    selector: (snapshot) => snapshot.context.items.length,
+  });
+  concrete.on('xstate.rejection', ({ rejections }) => {
+    const reason: 'item.empty' = rejections[0].reasons[0].type;
+    void reason;
   });
 
   return [count, note, maybeNote, alwaysNote];

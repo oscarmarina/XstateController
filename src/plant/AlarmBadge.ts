@@ -12,19 +12,32 @@ export class AlarmBadge extends LitElement {
     styles,
     css`
       :host {
-        display: inline-block;
+        display: flex;
+        align-items: center;
+        gap: 0.4rem;
       }
       output {
-        display: inline-block;
-        min-width: 2rem;
-        padding: 0.25rem 0.5rem;
-        border-radius: 1rem;
+        display: grid;
+        min-width: 1.8rem;
+        min-height: 1.8rem;
+        padding-inline: 0.45rem;
+        place-items: center;
+        border: 1px solid var(--plant-border);
+        border-radius: 999px;
         background: #ddd;
         text-align: center;
-        font-weight: bold;
+        font-size: 0.75rem;
+        font-weight: 800;
+        font-variant-numeric: tabular-nums;
+      }
+      .label {
+        color: var(--plant-muted);
+        font-size: 0.75rem;
+        font-weight: 650;
       }
       output.alarm {
-        background: var(--color-alarm);
+        background: var(--plant-danger);
+        border-color: var(--plant-danger);
         color: white;
       }
     `,
@@ -42,10 +55,13 @@ export class AlarmBadge extends LitElement {
   override render() {
     const pending = this.pending.value;
     return html`
-      <output class=${pending ? 'alarm' : ''} aria-label="Alarms to acknowledge"
+      <output
+        class=${pending ? 'alarm' : ''}
+        aria-label="${pending} ${pending === 1 ? 'alarm' : 'alarms'} pending"
         >${pending}</output
       >
-      <small class="renders">${++this.renders} renders</small>
+      <span class="label">pending</span>
+      <small class="renders visually-hidden">${++this.renders} updates</small>
     `;
   }
 }

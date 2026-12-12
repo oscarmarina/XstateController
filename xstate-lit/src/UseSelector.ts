@@ -27,15 +27,22 @@ export type SelectedValue<TSource extends ActorSource, TSelected> = TSource exte
   : TSelected;
 
 export type UseSelectorOptions<TSource extends ActorSource, TSelected> = {
-  /** The actor to observe, or a function that returns the current one. */
+  /**
+   * The actor to observe, or a function `() => actor` when it arrives later or can change
+   * (such as a Lit `@property` or a `@lit/context` value).
+   */
   actor: TSource;
-  /** The part of the snapshot the host renders. */
+  /** Extracts the slice of `snapshot` this component renders (exposed as `controller.value`). */
   selector: (snapshot: SnapshotFrom<ActorOf<TSource>>) => TSelected;
   /**
-   * Whether two selected values are the same, so the host does not re-render. `Object.is` by
-   * default: a selector that builds a new object or array on each call needs its own.
+   * Returns `true` when `previous` and `next` are equal (skipping `requestUpdate()`), or `false`
+   * when the host should re-render. Note: opposite boolean direction from Lit's `hasChanged`.
+   *
+   * Defaults to `Object.is`, which works out of the box for primitives and unchanged references.
+   * Only needed when `selector` allocates a new array or object on each call (e.g. `.filter()`).
+   * If you need two values from the actor, prefer two `UseSelector` instances over `{ a, b }`.
    */
-  equalityFn?: (a: TSelected, b: TSelected) => boolean;
+  equalityFn?: (previous: TSelected, next: TSelected) => boolean;
 };
 
 /** No value selected yet: the first comparison always requests an update. */
@@ -44,10 +51,12 @@ const NONE: unique symbol = Symbol('none');
 /**
  * # UseSelector
  *
- * A Lit Reactive Controller that observes an actor it does not own, such as an actor shared by
- * the application (a module, `@lit/context`) or a child actor passed as a property. It never
- * starts or stops the actor: it subscribes while the host is connected and requests an update
- * only when the selected value changes.
+ * A Lit Reactive Controller that observes an actor owned elsewhere — such as a module-level
+ * actor, an actor provided via `@lit/context`, or a child actor passed as a `@property`.
+ *
+ * Unlike `UseMachine`, it never starts or stops the actor: it subscribes while the host is
+ * connected, exposes the selected slice as `value`, and requests an update only when that
+ * selected value changes (`Object.is` by default).
  *
  * ```ts
  * class CartBadge extends LitElement {
@@ -56,37 +65,50 @@ const NONE: unique symbol = Symbol('none');
  *     selector: (snapshot) => snapshot.context.items.length,
  *   });
  *
- *   render() {
+ *   override render() {
  *     return html`${this.count.value}`;
  *   }
  * }
  * ```
  *
- * For an actor that arrives later or changes, pass a function: it is read when the host
- * connects and before each update, and the controller follows the actor it returns.
+ * For an actor that arrives after construction or can be replaced (`@property`, `@lit/context`),
+ * pass a function `() => this.actor`: it is read on connect and before each update (`hostUpdate`),
+ * and the controller automatically switches subscriptions when the actor changes:
  *
  * ```ts
  * class EditorPane extends LitElement {
  *   @property({ attribute: false }) actor?: ActorRefFrom<typeof editorMachine>;
  *
- *   title = new UseSelector(this, {
+ *   docTitle = new UseSelector(this, {
  *     actor: () => this.actor,
  *     selector: (snapshot) => snapshot.context.title,
  *   });
  * }
  * ```
  *
- * To react to the events the actor emits (`enq.emit`), use `on(type, handler)`: the handlers
- * follow the current actor and only receive events while the host is connected.
+ * When a component needs multiple values from the same actor, prefer separate `UseSelector`
+ * instances returning primitives over returning a `{ a, b }` wrapper object:
  *
  * ```ts
- * constructor() {
- *   super();
- *   this.count.on('item.added', (event) => this.#announce(event.item));
- * }
+ * count = new UseSelector(this, { actor: cartActor, selector: (s) => s.context.items.length });
+ * isOpen = new UseSelector(this, { actor: cartActor, selector: (s) => s.matches('open') });
  * ```
  *
- * To send events, use the actor itself (`actor.send(...)`): the controller only observes.
+ * When `selector` allocates a new array/object on each call (such as `.filter(...)`), pass
+ * `equalityFn` (`true` = equal, do not re-render):
+ *
+ * ```ts
+ * onSale = new UseSelector(this, {
+ *   actor: cartActor,
+ *   selector: (s) => s.context.items.filter((item) => item.onSale),
+ *   equalityFn: (prev, next) =>
+ *     prev.length === next.length && prev.every((item, i) => item === next[i]),
+ * });
+ * ```
+ *
+ * To react to events emitted by the actor (`enq.emit`) or `'xstate.rejection'`, use
+ * `on(type, handler)`: handlers follow the current actor and fire only while connected.
+ * To send events, call `actor.send(...)` (or `actor.trigger`) directly.
  */
 export class UseSelector<TSource extends ActorSource, TSelected> implements ReactiveController {
   readonly host: ReactiveControllerHost;
@@ -95,9 +117,11 @@ export class UseSelector<TSource extends ActorSource, TSelected> implements Reac
   readonly #equalityFn: (a: TSelected, b: TSelected) => boolean;
   /**
    * Handles the events the actor emits (`enq.emit`), like `actor.on(type, handler)`, with `'*'`
-   * for every event. The handlers are kept by the controller: they receive the events of the
-   * current actor while the host is connected, also after a reconnection or when the function
-   * returns a different actor. Returns a subscription to remove the handler.
+   * for every emitted event and `'xstate.rejection'` (on an `Actor`) when a transition refuses an
+   * event with `reject(...)` (`'*'` does not receive it, as in `actor.on`). The handlers are kept
+   * by the controller: they receive the events of the current actor while the host is connected,
+   * also after a reconnection or when the function returns a different actor. Returns a
+   * subscription to remove the handler.
    */
   readonly on: ActorOf<TSource>['on'];
   readonly #emittedHandlers = new Set<{
@@ -109,6 +133,7 @@ export class UseSelector<TSource extends ActorSource, TSelected> implements Reac
   #subscribed?: ObservableActor;
   #subscription?: Subscription;
   #emittedSubscription?: Subscription;
+  #rejectionSubscription?: Subscription;
   /** The value the host was last asked to render. */
   #selected: TSelected | undefined | typeof NONE = NONE;
 
@@ -183,6 +208,8 @@ export class UseSelector<TSource extends ActorSource, TSelected> implements Reac
       passive: true,
     });
     this.#emittedSubscription = actor?.on('*', this.#onEmitted);
+    // `'*'` skips the built-in `xstate.rejection` event: listen for it by name
+    this.#rejectionSubscription = actor?.on('xstate.rejection', this.#onRejection);
     // The value may have changed while disconnected, or the actor is a different one
     this.#compare();
   }
@@ -192,13 +219,15 @@ export class UseSelector<TSource extends ActorSource, TSelected> implements Reac
     this.#subscription = undefined;
     this.#emittedSubscription?.unsubscribe();
     this.#emittedSubscription = undefined;
+    this.#rejectionSubscription?.unsubscribe();
+    this.#rejectionSubscription = undefined;
     this.#subscribed = undefined;
   }
 
-  /** Delivers an event emitted by the current actor to the `on` handlers. */
-  #onEmitted = (event: EventObject): void => {
+  /** Delivers an event emitted by the current actor to the matching `on` handlers. */
+  #notifyHandlers(event: EventObject, wildcard: boolean): void {
     for (const { type, handler } of this.#emittedHandlers) {
-      if (type === '*' || type === event.type) {
+      if ((wildcard && type === '*') || type === event.type) {
         // One failing handler does not keep the others from receiving the event
         try {
           handler(event);
@@ -209,6 +238,14 @@ export class UseSelector<TSource extends ActorSource, TSelected> implements Reac
         }
       }
     }
+  }
+
+  #onEmitted = (event: EventObject): void => {
+    this.#notifyHandlers(event, true);
+  };
+
+  #onRejection = (event: EventObject): void => {
+    this.#notifyHandlers(event, false);
   };
 
   /** Requests an update when the selected value is not the one the host was asked to render. */
