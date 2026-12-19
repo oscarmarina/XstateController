@@ -1,6 +1,14 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { html, LitElement } from 'lit';
-import { createMachine, setup, types, type SnapshotFrom } from 'xstate';
+import { html, LitElement, render } from 'lit';
+import { repeat } from 'lit/directives/repeat.js';
+import {
+  createAsyncLogic,
+  createCallbackLogic,
+  createMachine,
+  setup,
+  types,
+  type SnapshotFrom,
+} from 'xstate';
 import { UseMachine, type EmittedEventMap } from '../xstate-lit/src/index.js';
 
 const toggleMachine = setup({
@@ -639,6 +647,102 @@ describe('UseMachine', () => {
       host.connect();
 
       expect(controller.snapshot.value).toBe('off');
+    });
+
+    it('runs invoked work again on restore, unless it had finished', async () => {
+      const log: string[] = [];
+      const machine = setup({
+        actors: {
+          load: createAsyncLogic({
+            run: async ({ input, signal }: { input: string; signal: AbortSignal }) => {
+              log.push(`run ${input}`);
+              signal.addEventListener('abort', () => log.push(`abort ${input}`));
+              await new Promise((resolve) => setTimeout(resolve, input === 'slow' ? 50 : 0));
+            },
+          }),
+          listen: createCallbackLogic(() => {
+            log.push('listen');
+            return () => log.push('unlisten');
+          }),
+        },
+      }).createMachine({
+        invoke: { src: 'listen' },
+        type: 'parallel',
+        states: {
+          quick: {
+            initial: 'loading',
+            states: {
+              loading: { invoke: { src: 'load', input: 'quick', onDone: { target: 'loaded' } } },
+              loaded: {},
+            },
+          },
+          slow: {
+            initial: 'loading',
+            states: {
+              loading: { invoke: { src: 'load', input: 'slow', onDone: { target: 'loaded' } } },
+              loaded: {},
+            },
+          },
+        },
+      });
+      const host = createHost();
+      const controller = new UseMachine(host, { machine, reconnect: 'restore' });
+
+      host.connect();
+      await new Promise((resolve) => setTimeout(resolve, 10));
+      host.disconnect();
+      expect(log).toEqual(['listen', 'run quick', 'run slow', 'unlisten', 'abort slow']);
+
+      log.length = 0;
+      host.connect();
+      // The finished request is not repeated; the one in flight and the callback start again
+      expect(log).toEqual(['listen', 'run slow']);
+      expect(controller.snapshot.value).toEqual({ quick: 'loaded', slow: 'loading' });
+      await new Promise((resolve) => setTimeout(resolve, 80));
+      expect(controller.snapshot.value).toEqual({ quick: 'loaded', slow: 'loaded' });
+      host.disconnect();
+    });
+
+    it('keeps the state of rows that `repeat` moves only with `restore`', async () => {
+      class RestartRow extends LitElement {
+        controller = new UseMachine(this, { machine: toggleMachine });
+      }
+      class RestoreRow extends LitElement {
+        controller = new UseMachine(this, { machine: toggleMachine, reconnect: 'restore' });
+      }
+      customElements.define('restart-row', RestartRow);
+      customElements.define('restore-row', RestoreRow);
+      const container = document.body.appendChild(document.createElement('div'));
+      const list = (ids: string[]) =>
+        html`${repeat(
+          ids,
+          (id) => id,
+          (id) => html`<restart-row data-id=${id}></restart-row><restore-row data-id=${id}></restore-row>`,
+        )}`;
+      const rows = <T extends Element>(tag: string) =>
+        [...container.querySelectorAll(tag)].map((row) => row as unknown as T);
+
+      render(list(['a', 'b', 'c']), container);
+      const restartRows = rows<RestartRow>('restart-row');
+      const restoreRows = rows<RestoreRow>('restore-row');
+      for (const row of [...restartRows, ...restoreRows]) {
+        row.controller.trigger.TOGGLE();
+      }
+      const actors = restartRows.map((row) => row.controller.actor);
+
+      // Reordering moves the same elements, which disconnects and reconnects the moved ones
+      render(list(['c', 'a', 'b']), container);
+      expect(rows<RestartRow>('restart-row').map((row) => row.dataset.id)).toEqual(['c', 'a', 'b']);
+      expect(new Set(rows('restart-row'))).toEqual(new Set(restartRows));
+
+      const moved = restartRows.filter((row, index) => row.controller.actor !== actors[index]);
+      expect(moved.length).toBeGreaterThan(0);
+      for (const row of moved) {
+        expect(row.controller.snapshot.value).toBe('off');
+      }
+      for (const row of restoreRows) {
+        expect(row.controller.snapshot.value).toBe('on');
+      }
     });
 
     it('restarts by default', () => {

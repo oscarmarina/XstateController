@@ -425,6 +425,315 @@ describe('UseSelector', () => {
       expect(unhandled.errors).toEqual([expect.objectContaining({ message: 'boom' })]);
     });
   });
+
+  describe('value reads and `on` scoping', () => {
+    it('evaluates `selector` on read and compares later snapshots with what the host rendered', async () => {
+      const pricesMachine = setup({
+        schemas: {
+          context: types<Record<string, number>>(),
+          events: { set: types<{ symbol: string; price: number }>() },
+        },
+      }).createMachine({
+        context: { AAPL: 100, MSFT: 200 },
+        on: {
+          set: ({ context, event }) => ({ context: { ...context, [event.symbol]: event.price } }),
+        },
+      });
+      const feed = createActor(pricesMachine).start();
+      let selectorCalls = 0;
+
+      class TickerProbe extends LitElement {
+        static override properties = { symbol: {}, unrelated: {}, show: {} };
+        symbol = 'AAPL';
+        unrelated = 'a';
+        show = true;
+        renders = 0;
+        price = new UseSelector(this, {
+          actor: feed,
+          selector: (snapshot) => {
+            selectorCalls++;
+            return snapshot.context[this.symbol];
+          },
+        });
+        override render() {
+          this.renders++;
+          return html`${this.show ? this.price.value : 'hidden'}`;
+        }
+      }
+      customElements.define('probe-ticker', TickerProbe);
+
+      const el = await mount(new TickerProbe());
+      expect(el.shadowRoot?.textContent).toBe('100');
+      // Connect, the update before rendering, and the render's read
+      expect(selectorCalls).toBe(3);
+
+      // An unrelated host update: one evaluation before rendering, one in the render
+      el.unrelated = 'b';
+      await el.updateComplete;
+      expect(selectorCalls).toBe(5);
+
+      // A snapshot that leaves the selected price unchanged: one comparison, no render
+      feed.send({ type: 'set', symbol: 'NVDA', price: 500 });
+      await el.updateComplete;
+      expect(selectorCalls).toBe(6);
+      expect(el.renders).toBe(2);
+
+      // Switching the closed-over property to MSFT (price 200) renders 200
+      el.symbol = 'MSFT';
+      await el.updateComplete;
+      expect(el.shadowRoot?.textContent).toBe('200');
+      expect(el.renders).toBe(3);
+
+      // An unrelated NVDA tick afterwards does not render: the comparison already uses 200
+      feed.send({ type: 'set', symbol: 'NVDA', price: 501 });
+      await el.updateComplete;
+      expect(el.renders).toBe(3);
+
+      // Now MSFT changes from 200 -> 100 (same number AAPL used to have): DOM must update to 100
+      feed.send({ type: 'set', symbol: 'MSFT', price: 100 });
+      await el.updateComplete;
+      expect(el.shadowRoot?.textContent).toBe('100');
+      expect(el.renders).toBe(4);
+
+      // A render that does not read `.value`; an unchanged price still does not render
+      el.show = false;
+      await el.updateComplete;
+      expect(el.shadowRoot?.textContent).toBe('hidden');
+      feed.send({ type: 'set', symbol: 'MSFT', price: 100 });
+      await el.updateComplete;
+      expect(el.renders).toBe(5);
+    });
+
+    it('compares later snapshots with a selection read in `willUpdate`', async () => {
+      const pricesMachine = setup({
+        schemas: {
+          context: types<Record<string, number>>(),
+          events: { set: types<{ symbol: string; price: number }>() },
+        },
+      }).createMachine({
+        context: { AAPL: 100, MSFT: 200 },
+        on: {
+          set: ({ context, event }) => ({ context: { ...context, [event.symbol]: event.price } }),
+        },
+      });
+      const feed = createActor(pricesMachine).start();
+
+      class DerivedTicker extends LitElement {
+        static override properties = { symbol: {} };
+        symbol = 'AAPL';
+        shown = 0;
+        price = new UseSelector(this, {
+          actor: feed,
+          selector: (snapshot) => snapshot.context[this.symbol],
+        });
+        override willUpdate() {
+          this.shown = this.price.value;
+        }
+        override render() {
+          return html`${this.shown}`;
+        }
+      }
+      customElements.define('derived-ticker', DerivedTicker);
+
+      const el = await mount(new DerivedTicker());
+      el.symbol = 'MSFT';
+      await el.updateComplete;
+      expect(el.shadowRoot?.textContent).toBe('200');
+
+      // MSFT takes the price AAPL had when the host last compared: it must still render
+      feed.send({ type: 'set', symbol: 'MSFT', price: 100 });
+      await el.updateComplete;
+      expect(el.shadowRoot?.textContent).toBe('100');
+    });
+
+    it('reads the new actor before `on` switches, drops stale events, and does not replay early events', async () => {
+      const first = createCart();
+      const second = createCart();
+      const el = await mount(new CartNote());
+      el.actor = first;
+      await el.updateComplete;
+
+      const noted: string[] = [];
+      const rejected: string[] = [];
+      el.note.on('noted', (ev) => noted.push(ev.note));
+      // Also listen to rejection via `actor` typed cast test-style on concrete CartActor
+      el.note.on('xstate.rejection' as never, ((ev: { event: { type: string } }) =>
+        rejected.push(ev.event.type)) as never);
+
+      // The value getter reads the new source immediately, but its `on` subscription has not
+      // switched yet. Events from the new actor in this window are not buffered or replayed.
+      el.actor = second;
+      second.send({ type: 'note', note: 'before-subscription' });
+      expect(el.note.value).toBe('before-subscription');
+      expect(noted).toEqual([]);
+
+      // An old-actor notification notices the source change, switches subscriptions and drops
+      // that stale event. Further events from the new actor are then delivered synchronously.
+      first.send({ type: 'note', note: 'stale-note' });
+      first.send({ type: 'add', item: '' });
+      second.send({ type: 'note', note: 'from-second-right-away' });
+      await el.updateComplete;
+
+      expect(noted).toEqual(['from-second-right-away']);
+      expect(rejected).toEqual([]);
+      expect(el.shadowRoot?.textContent).toBe('from-second-right-away');
+
+      // An event emitted by the old actor (`added`) also switches before the host update
+      const third = createCart();
+      el.actor = third;
+      second.send({ type: 'add', item: 'stale-item' });
+      third.send({ type: 'note', note: 'from-third' });
+      await el.updateComplete;
+      expect(noted).toEqual(['from-second-right-away', 'from-third']);
+
+      // A rejection from the old actor is dropped as well
+      const fourth = createCart();
+      el.actor = fourth;
+      third.send({ type: 'add', item: '' });
+      await el.updateComplete;
+      expect(rejected).toEqual([]);
+
+      // An old actor that stops without emitting: the host update switches to the new one
+      const fifth = createCart();
+      fifth.send({ type: 'note', note: 'from-fifth' });
+      el.actor = fifth;
+      fourth.stop();
+      await el.updateComplete;
+      expect(el.shadowRoot?.textContent).toBe('from-fifth');
+    });
+
+    it('can only switch a suppressed update after the old actor notifies', async () => {
+      class SuppressedCartNote extends CartNote {
+        allowUpdate = true;
+
+        override shouldUpdate(changed: PropertyValues<this>): boolean {
+          return this.allowUpdate && super.shouldUpdate(changed);
+        }
+      }
+      customElements.define('suppressed-cart-note', SuppressedCartNote);
+
+      const first = createCart();
+      const second = createCart();
+      const el = new SuppressedCartNote();
+      el.actor = first;
+      await mount(el);
+
+      const noted: string[] = [];
+      el.note.on('noted', (event) => noted.push(event.note));
+
+      // Lit suppresses hostUpdate, so value is fresh but the listener is still on `first`.
+      el.allowUpdate = false;
+      el.actor = second;
+      await el.updateComplete;
+      expect(el.note.value).toBe('');
+      second.send({ type: 'note', note: 'before-old-notification' });
+      expect(noted).toEqual([]);
+
+      // An event from `first` detects the new source, drops the stale event and resubscribes.
+      first.send({ type: 'note', note: 'stale' });
+      second.send({ type: 'note', note: 'after-old-notification' });
+      expect(noted).toEqual(['after-old-notification']);
+    });
+
+    it('switches when the only handler changes the actor while an event is delivered', () => {
+      const first = createCart();
+      const second = createCart();
+      let current: CartActor = first;
+      const host = stubHost();
+      const controller = new UseSelector(host, {
+        actor: () => current,
+        selector: (snapshot) => snapshot.context.note,
+      });
+      const noted: string[] = [];
+      controller.on('noted', (event) => {
+        noted.push(event.note);
+        current = second;
+      });
+      controller.hostConnected();
+
+      // No `hostUpdate` runs: the switch can only come from the delivery itself
+      first.send({ type: 'note', note: 'swap' });
+      second.send({ type: 'note', note: 'from-second' });
+      expect(noted).toEqual(['swap', 'from-second']);
+    });
+
+    it('switches on an old-actor event with no handler registered', () => {
+      const first = createCart();
+      const second = createCart();
+      let current: CartActor = first;
+      const host = stubHost();
+      const controller = new UseSelector(host, {
+        actor: () => current,
+        selector: (snapshot) => snapshot.context.note,
+      });
+      controller.hostConnected();
+
+      current = second;
+      first.send({ type: 'note', note: 'stale' });
+      host.requestUpdate.mockClear();
+      // Subscribed to `second` now: its snapshots request an update without `hostUpdate`
+      second.send({ type: 'note', note: 'from-second' });
+      expect(host.requestUpdate).toHaveBeenCalledTimes(1);
+      expect(controller.value).toBe('from-second');
+    });
+
+    it('handles re-entrant disconnect, actor swap, unsubscribe and new listeners while delivering an event', async () => {
+      const first = createCart();
+      const second = createCart();
+      const el = await mount(new CartNote());
+      el.actor = first;
+      await el.updateComplete;
+
+      // 1. Disconnecting inside handler1 prevents handler2 and future-registered handler3 from firing
+      const log: string[] = [];
+      const s1 = el.note.on('noted', (ev) => {
+        log.push(`h1:${ev.note}`);
+        el.remove();
+        el.note.on('noted', (ev3) => log.push(`h3:${ev3.note}`));
+      });
+      const s2 = el.note.on('noted', (ev) => {
+        log.push(`h2:${ev.note}`);
+      });
+
+      first.send({ type: 'note', note: 'disconnect-mid' });
+      expect(log).toEqual(['h1:disconnect-mid']);
+      s1.unsubscribe();
+      s2.unsubscribe();
+
+      // 2. Switching actor inside handler1 switches subscription and stops delivering `first`'s event
+      await mount(el);
+      const swapLog: string[] = [];
+      const swap1 = el.note.on('noted', (ev) => {
+        swapLog.push(`swap-h1:${ev.note}`);
+        el.actor = second;
+      });
+      const swap2 = el.note.on('noted', (ev) => {
+        swapLog.push(`swap-h2:${ev.note}`);
+      });
+      first.send({ type: 'note', note: 'swap-mid' });
+      second.send({ type: 'note', note: 'after-swap' });
+      await el.updateComplete;
+      expect(swapLog).toEqual(['swap-h1:swap-mid', 'swap-h1:after-swap', 'swap-h2:after-swap']);
+      swap1.unsubscribe();
+      swap2.unsubscribe();
+
+      // 3. Handler1 unsubscribing handler2 skips handler2 on the in-flight event
+      const third = createCart();
+      el.actor = third;
+      await el.updateComplete;
+      const unsubLog: string[] = [];
+      let subB: { unsubscribe(): void } | undefined;
+      el.note.on('noted', (ev) => {
+        unsubLog.push(`u1:${ev.note}`);
+        subB?.unsubscribe();
+      });
+      subB = el.note.on('noted', (ev) => {
+        unsubLog.push(`u2:${ev.note}`);
+      });
+      third.send({ type: 'note', note: 'only-u1' });
+      expect(unsubLog).toEqual(['u1:only-u1']);
+    });
+  });
 });
 
 // Type-level checks: `npm run typecheck`

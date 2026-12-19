@@ -8,7 +8,7 @@ Integration of [XState v6](https://stately.ai/docs) with [Lit](https://lit.dev) 
 ## Documentation
 
 - **[`xstate-lit/README.md`](./xstate-lit/README.md)** — full guide and API reference for `UseMachine` and `UseSelector`.
-- **[`MIGRATION-v5-to-v6.md`](./MIGRATION-v5-to-v6.md)** — XState v5 → v6 migration notes and beta changelog (`6.0.0-beta.12`).
+- **[`MIGRATION-v5-to-v6.md`](./MIGRATION-v5-to-v6.md)** — XState v5 → v6 migration notes and beta changelog (`6.0.0-beta.13`).
 
 ## Demos (`src/`)
 

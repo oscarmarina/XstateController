@@ -157,7 +157,7 @@ if (result.status === 'rejected') {
     options: { onUnhandledEvent: (event, snapshot) => console.info('ignored', event.type) },
   });
   ```
-- **Rejected events** (`reject([...])`): pass `onRejection` in `options` or subscribe with `controller.on('xstate.rejection', ...)` (xstate `6.0.0-beta.12`). Both receive the rejected event and the same typed `{ source, reasons }` groups as `check`. Neither `'*'` listeners nor `dispatchEmitted` receive `'xstate.rejection'`:
+- **Rejected events** (`reject([...])`): pass `onRejection` in `options` or subscribe with `controller.on('xstate.rejection', ...)` (xstate `6.0.0-beta.13`). Both receive the rejected event and the same typed `{ source, reasons }` groups as `check`. Neither `'*'` listeners nor `dispatchEmitted` receive `'xstate.rejection'`:
   ```ts
   controller.on('xstate.rejection', ({ event, rejections }) => {
     console.info(event.type, rejections[0].reasons);
@@ -195,9 +195,66 @@ counter = new UseMachine(this, {
 With `'restore'`, the controller calls `actor.getPersistedSnapshot()` before stopping and passes it to `restoreActor(machine, snapshot, options)`:
 
 - **Preserves**: `context`, current state value, spawned children, and **pending timer deadlines** (e.g. a `3000ms` `after` timer paused after 1s and reconnected 1s later fires 1s after reconnecting; if it expired while disconnected, it fires immediately).
-- **Re-runs invoked work in flight**: an active `createAsyncLogic` request is aborted on disconnect (`AbortSignal`) and started again by the restored actor on reconnect.
+- **Re-runs invoked work in flight**: an active `createAsyncLogic` request is aborted on disconnect (`AbortSignal`) and started again by the restored actor on reconnect; a callback actor (`createCallbackLogic`) runs its cleanup and starts again. A request that had already finished is not repeated.
 - **Reuses `options`** (`inspect`, `onUnhandledEvent`, `onRejection`, ...), except `input` (since `context` is restored from the snapshot rather than initialized from `input`).
 - **Restarts cleanly when appropriate**: if the actor had already finished (`'done'` or `'error'`), or if `controller.machine` was reassigned while disconnected, it starts fresh from the initial state. `onSnapshot` receives the `'stopped'` snapshot on disconnect and the restored snapshot on reconnect.
+
+#### Choosing `'restart'` or `'restore'`
+
+The default, `'restart'`, loses the state every time the element moves. That includes moves you do not write yourself: when `repeat(...)` reorders a list it moves the existing elements, and each moved element disconnects and reconnects, so its machine starts over from the initial state while the rows that did not move keep theirs. Nothing errors; the row simply forgets.
+
+| The element... | Use |
+| --- | --- |
+| Is rendered by `repeat(...)`, a sortable or filterable list, drag and drop, or is moved between containers | `'restore'` |
+| Holds state the user built up (a form in progress, a selection, a wizard step, a running timer) | `'restore'` |
+| Is created once and stays in place, or its state is cheap to rebuild | `'restart'` |
+| Should start clean every time it appears (a dialog that is removed and added again) | `'restart'` |
+| Starts async work from the component itself, outside the machine | Either; with `'restart'`, capture `controller.actor.trigger` before `await` (see [below](#controllertrigger-vs-controlleractortrigger)) |
+
+`'restore'` is not free: the snapshot is persisted on every disconnect and the restored actor re-runs the work in flight, so read the limits below before choosing it for elements that move often.
+
+#### What `'restore'` cannot keep
+
+The restored actor is a new actor built from a serialized snapshot, not the old one resumed:
+
+- **Children spawned from inline logic cannot be persisted.** `enq.spawn(childMachine, ...)` with the logic object makes `getPersistedSnapshot()` throw `E41`; register the logic in `setup({ actors })` and spawn it by key (see the next section). Invoking inline logic (`invoke: { src: logic }`) is not affected.
+- **Invoked work in flight runs again.** An async request still running when the element disconnects is aborted and started again, and a callback actor runs its cleanup and starts again, so the side effects they perform (a request, a subscription, a log entry) happen twice. Make them idempotent, or keep the result in `context` and skip the work when it is already there. A request that had finished before the disconnect is not repeated.
+- **`ActorRef`s in `context` do not come back live.** They restore as serialized addresses; keep identifiers in `context` and resolve the children from `snapshot.children`.
+- **The actor identity changes.** `controller.actor`, and every child ref, is a new object after reconnecting. Code that kept a ref (a property passed to another element, an inspector, a `Map`) must read it again; `trigger`, `can`, `check` and `on` already follow the new actor, and consumers that use `UseSelector` with `actor: () => ...` switch on their next update.
+- **Effects are not replayed.** `entry` actions do not run again on restore, and `exit` actions do not run on disconnect, so nothing is emitted by the move itself.
+
+#### Restoring dynamically spawned children
+
+For the XState `6.0.0-beta.13` restore path used by this project, register a child machine in
+`setup({ actors })` and spawn it by that registered key. Spawning an inline machine logic object
+(`enq.spawn(orderMachine, ...)`) makes the parent's persisted snapshot fail with `E41`; the named
+source is required for restoration:
+
+```ts
+import { setup, types } from 'xstate';
+import { orderMachine, type OrderInput } from './orderMachine.js';
+
+const deskMachine = setup({
+  schemas: {
+    context: types<{ orderIds: string[] }>(),
+    events: { 'order.submit': types<{ id: string; order: OrderInput }>() },
+  },
+  actors: { order: orderMachine },
+}).createMachine({
+  context: { orderIds: [] },
+  on: {
+    'order.submit': ({ context, event }, enq) => {
+      enq.spawn('order', { id: event.id, input: event.order });
+      return { context: { ...context, orderIds: [...context.orderIds, event.id] } };
+    },
+  },
+});
+```
+
+Keep stable child identifiers (and other serializable data) in `context`, not `ActorRef`s. In
+this XState version, refs saved in context restore as serialized addresses rather than live
+actors. Resolve live children from the restored `snapshot.children` map using those identifiers,
+then narrow dynamic refs with a structural type guard before passing them to consumers.
 
 ---
 
@@ -494,7 +551,8 @@ onSale = new UseSelector(this, {
 ### Other `UseSelector` details
 
 - **Works with any `ActorRef`**: accepts `ActorRefFrom<typeof machine>` (the type XState recommends for consumers) as well as `Actor`; it only uses `getSnapshot`, `subscribe` and `on`.
-- **Always up to date on read and reconnect**: `controller.value` reads from the actor's current snapshot, so it is fresh in `render`, in `willUpdate`, and after reconnecting (if the actor changed while the element was disconnected, reconnecting triggers a render).
+- **Always up to date on read and reconnect**: every `controller.value` read runs `selector` against the current actor snapshot, so it is fresh in `render`, in `willUpdate`, and after reconnecting. The value is not memoized by snapshot, so a selector may read host properties: before each host update the controller evaluates it once more, and later snapshots are compared with that result. An expensive derivation therefore runs on each snapshot, before each update and on each read.
+- **Actor reads and event subscriptions have different timing**: `value` reads a replacement actor immediately, while `on(...)` switches its underlying subscription in `hostUpdate`. An event the old actor emits during that window (including `xstate.rejection`) is dropped and switches the subscription, with or without `on` handlers; a handler that changes the source while an event is delivered also switches it. A notification from the old actor that is only a snapshot does not: the switch then waits for `hostUpdate`, and until then snapshots of the new actor are not observed. Events emitted by the new actor before the switch are not buffered or replayed. Since Lit skips controller `hostUpdate` when `shouldUpdate()` returns `false`, do not rely on that lifecycle to promptly switch subscriptions when updates are suppressed.
 - **Tracks actor completion and errors**: unlike XState's `actor.select()` (which only runs on `next`), `UseSelector` also re-evaluates on `complete` and `error`, so a selector reading `snapshot.status` sees `'stopped'`, `'done'` and `'error'`. Subscriptions are `passive: true`, leaving unhandled-error reporting to the actor's owner.
 - **Read-only**: `UseSelector` only observes. Send events through the actor itself (`actor.send(...)` or `actor.trigger.X()`).
 

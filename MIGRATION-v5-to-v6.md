@@ -3,7 +3,7 @@
 > This guide records the original migration from XState v5 (`^5.32.5`, commit `c9bb982`) to
 > v6 (`^6.0.0-alpha.59`). The v6 examples reflect the repository implementation at that time;
 > the v5 blocks are reconstructed reference versions. The package has since moved to
-> `xstate@^6.0.0-beta.12`; see [Current implementation notes](#7-current-implementation-notes).
+> `xstate@^6.0.0-beta.13`; see [Current implementation notes](#7-current-implementation-notes).
 
 ---
 
@@ -381,7 +381,7 @@ has since been removed from `package.json`.
 - Application code stopped using `@statelyai/inspect` (incompatible with xstate v6); the dependency has since been removed from the manifest.
 
 The dependency example above is the migration-time snapshot, not the current
-manifest. The current package uses `xstate@^6.0.0-beta.12` and no longer lists
+manifest. The current package uses `xstate@^6.0.0-beta.13` and no longer lists
 `@statelyai/inspect`.
 
 ---
@@ -389,7 +389,7 @@ manifest. The current package uses `xstate@^6.0.0-beta.12` and no longer lists
 ## 7. Current implementation notes
 
 These changes happened after the original alpha.59 migration examples (alpha.65 through
-beta.12). They describe the current repository implementation and should not be read as
+beta.13). They describe the current repository implementation and should not be read as
 differences that apply to every XState v6 release.
 
 ### Inspection events in alpha.65
@@ -694,6 +694,36 @@ Other changes do not require changes here:
   instead of a source registered in `actors`. `plantMachine` spawns
   `batchMachine` inline, which is fine because `plant` is a module-level actor
   and is not persisted.
+
+### Changes in 6.0.0-beta.13
+
+The release notes
+(<https://github.com/statelyai/xstate/releases/tag/xstate%406.0.0-beta.13>)
+require no code changes here. The controllers depend on `Actor.subscribe`,
+`on`, the emitted-event dispatch, `select` and `getSnapshot`; their compiled
+code is unchanged from beta.12. `Actor.stop()` only adds the rejection of
+pending `ask` requests. Checked against beta.13:
+
+- Spawning inline logic still makes `getPersistedSnapshot()` throw `E41`, and
+  an `ActorRef` kept in context still persists as `{ "@actor": address }`.
+- `'xstate.rejection'` is still typed on `Actor.on` but not on `ActorRef.on`.
+- A child's own transitions still do not notify its parent's observers; only
+  its completion does (through the done event).
+
+Not used here:
+
+- `actor.ask(event)`, `schemas.replies`, `enq.reply(...)` and `enq.ask(...)`
+  for request and response. `UseMachine` exposes the actor, so `ask` is
+  available through `controller.actor`; `UseSelector` remains read-only.
+- Transition functions under an object's `to` property, typed choice
+  transitions, and `input` typed in invoke and state `onDone`/`onError`/`always`
+  callbacks.
+- Exact fractional ISO 8601 and compound durations: the machines use named
+  delays that return milliseconds.
+- Targeting an active parallel region by id keeps it active: no machine here
+  has parallel regions.
+- Smaller bundles and faster transitions with many children or parallel
+  regions, with no API change.
 
 ### Required actor input in `UseMachine`
 

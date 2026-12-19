@@ -1,0 +1,16 @@
+{
+  "name": "@blockquote-web-components/blockquote-controller-xstate",
+  "version": "0.0.0-local",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.ts",
+      "default": "./src/index.ts"
+    }
+  },
+  "peerDependencies": {
+    "lit": "^3.3.3",
+    "xstate": "6.0.0-beta.13"
+  }
+}
