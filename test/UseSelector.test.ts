@@ -309,6 +309,25 @@ describe('UseSelector', () => {
       cart = createCart();
     });
 
+    it('does not duplicate emitted event handlers after repeated reconnections', () => {
+      const actor = createCart();
+      const controller = new UseSelector(stubHost(), {
+        actor,
+        selector: (snapshot) => snapshot.context.items.length,
+      });
+      const added: string[] = [];
+      controller.on('added', (event) => added.push(event.item));
+
+      controller.hostConnected();
+      controller.hostDisconnected();
+      controller.hostConnected();
+      controller.hostDisconnected();
+      controller.hostConnected();
+      actor.send({ type: 'add', item: 'once' });
+
+      expect(added).toEqual(['once']);
+    });
+
     it('follows the actor the function returns', async () => {
       const first = createCart();
       const second = createCart();

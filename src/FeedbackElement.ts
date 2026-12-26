@@ -112,7 +112,9 @@ export class FeedbackElement extends LitElement {
       >
         <h2>What can we do better?</h2>
 
+        <label for="feedback-comment">Your comment</label>
         <textarea
+          id="feedback-comment"
           name="feedback"
           rows="4"
           placeholder="So many things..."
@@ -122,7 +124,6 @@ export class FeedbackElement extends LitElement {
               value: (ev.target as HTMLTextAreaElement).value,
             })}
         ></textarea>
-
         <small class="hint" role="status">${this.#submitHint}</small>
 
         <button

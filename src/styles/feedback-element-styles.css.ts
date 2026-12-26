@@ -2,7 +2,7 @@ import { css } from 'lit';
 
 export const styles = css`
   :host {
-    --color-primary: #056dff;
+    --color-primary: #0052cc;
     display: block;
     box-sizing: border-box;
     display: block;
@@ -61,6 +61,13 @@ export const styles = css`
     cursor: pointer;
     border: none;
     padding: 1rem;
+  }
+
+  .close-button:focus-visible,
+  .button:focus-visible,
+  textarea:focus-visible {
+    outline: 3px solid #003d99;
+    outline-offset: 3px;
   }
 
   .button {

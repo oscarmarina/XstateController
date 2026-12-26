@@ -214,7 +214,7 @@ export class FeedPlant extends LitElement {
         </div>
         <form @submit=${this.#create}>
           <label class="visually-hidden" for="formula">Batch formula</label>
-          <select id="formula" name="formula" aria-label="Batch formula">
+          <select id="formula" name="formula">
             ${FORMULAS.map((formula) => html`<option>${formula}</option>`)}
           </select>
           <button class="primary-action">Create batch</button>

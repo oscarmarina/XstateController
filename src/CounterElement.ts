@@ -83,7 +83,7 @@ export class CounterElement extends LitElement {
             Decrement
           </button>
         </span>
-        <p>${snapshot.context.counter}</p>
+        <p role="status" aria-live="polite" aria-atomic="true" aria-label="Counter value">${snapshot.context.counter}</p>
         <small class="limit" role="status">${this.#limitHint}</small>
       </div>
       <div>

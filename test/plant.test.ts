@@ -170,6 +170,83 @@ describe('plantMachine', () => {
     expect(actor.getSnapshot().context.alarms).toEqual([]);
   });
 
+  it('silences an active alarm without changing the alarm or sensors', () => {
+    const actor = createPlant();
+    actor.send(reading(HOT));
+    const before = actor.getSnapshot().context;
+
+    actor.send({ type: 'alarm.silence', id: 1 });
+
+    const after = actor.getSnapshot().context;
+    expect(after.silencedAlarmIds).toEqual([1]);
+    expect(after.alarms).toBe(before.alarms);
+    expect(after.sensors).toBe(before.sensors);
+  });
+
+  it('does not duplicate a silenced alarm id or replace the id array', () => {
+    const actor = createPlant();
+    actor.send(reading(HOT));
+    actor.send({ type: 'alarm.silence', id: 1 });
+    const before = actor.getSnapshot().context;
+
+    actor.send({ type: 'alarm.silence', id: 1 });
+
+    expect(actor.getSnapshot().context).toEqual(before);
+    expect(actor.getSnapshot().context.silencedAlarmIds).toBe(before.silencedAlarmIds);
+  });
+
+  it('does not change context when asked to silence an unknown alarm', () => {
+    const actor = createPlant();
+    const before = actor.getSnapshot().context;
+
+    actor.send({ type: 'alarm.silence', id: 42 });
+
+    expect(actor.getSnapshot().context).toEqual(before);
+    expect(actor.getSnapshot().context.silencedAlarmIds).toBe(before.silencedAlarmIds);
+  });
+
+  it('removes a silenced alarm id and emits cleared when the alarm is acknowledged after normalizing', () => {
+    const actor = createPlant();
+    const events: string[] = [];
+    actor.on('*', (event) => events.push(event.type));
+    actor.send(reading(HOT));
+    actor.send({ type: 'alarm.silence', id: 1 });
+    actor.send(reading(NORMAL));
+    actor.send({ type: 'alarm.acknowledge', id: 1 });
+
+    expect(actor.getSnapshot().context.alarms).toEqual([]);
+    expect(actor.getSnapshot().context.silencedAlarmIds).toEqual([]);
+    expect(events).toEqual(['alarm.raised', 'alarm.cleared']);
+  });
+
+  it('does not acknowledge or clear an alarm when silencing it', () => {
+    const actor = createPlant();
+    const events: string[] = [];
+    actor.on('*', (event) => events.push(event.type));
+    actor.send(reading(HOT));
+
+    actor.send({ type: 'alarm.silence', id: 1 });
+
+    expect(actor.getSnapshot().context.alarms).toEqual([
+      expect.objectContaining({ id: 1, acknowledged: false }),
+    ]);
+    expect(actor.getSnapshot().context.silencedAlarmIds).toEqual([1]);
+    expect(events).toEqual(['alarm.raised']);
+  });
+
+  it('unsilences an alarm without changing its lifecycle', () => {
+    const actor = createPlant();
+    actor.send(reading(HOT));
+    actor.send({ type: 'alarm.silence', id: 1 });
+    const before = actor.getSnapshot().context;
+
+    actor.send({ type: 'alarm.unsilence', id: 1 });
+
+    expect(actor.getSnapshot().context.silencedAlarmIds).toEqual([]);
+    expect(actor.getSnapshot().context.alarms).toBe(before.alarms);
+    expect(actor.getSnapshot().context.alarms[0].acknowledged).toBe(false);
+  });
+
   it('emits `alarm.raised` and `alarm.cleared` when alarms come and go', () => {
     const actor = createPlant();
     const events: string[] = [];
@@ -313,6 +390,37 @@ describe('feed-plant', () => {
     await settled(el);
     expect(query(sensors, 'li.alarm').textContent).toContain('Pellet mill load');
     expect(query(badge, 'output').textContent).toBe('1');
+  });
+
+  it('shows silence for an active alarm and hides acknowledge after it is silenced', async () => {
+    const { el, alarms } = await mount();
+    plant.send(reading(HOT));
+    await settled(el);
+
+    const activeAlarm = plant.getSnapshot().context.alarms.at(-1)!;
+    const alarm = query(alarms, 'li');
+    expect([...alarm.querySelectorAll('button')].map((button) => button.textContent?.trim())).toEqual([
+      'Acknowledge',
+      'Silence',
+    ]);
+
+    [...alarm.querySelectorAll('button')].find((button) => button.textContent?.trim() === 'Silence')!.click();
+    await settled(el);
+
+    expect(query(alarms, 'li em').textContent).toBe('Silenced · pending acknowledgement');
+    expect([...alarm.querySelectorAll('button')].map((button) => button.textContent?.trim())).toEqual([
+      'Unsilence',
+    ]);
+    expect(plant.getSnapshot().context.alarms).toEqual([
+      expect.objectContaining({ id: activeAlarm.id, acknowledged: false }),
+    ]);
+
+    query(alarms, 'button').click();
+    await settled(el);
+    expect([...alarm.querySelectorAll('button')].map((button) => button.textContent?.trim())).toEqual([
+      'Acknowledge',
+      'Silence',
+    ]);
   });
 
   it('logs the alarms raised and cleared while it is connected, from the emitted events', async () => {

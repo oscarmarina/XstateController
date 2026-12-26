@@ -106,6 +106,10 @@ export class AlarmList extends LitElement {
     actor: plant,
     selector: (snapshot) => snapshot.context.alarms,
   });
+  silencedAlarmIds = new UseSelector(this, {
+    actor: plant,
+    selector: (snapshot) => snapshot.context.silencedAlarmIds,
+  });
 
   /**
    * Newest first. A cleared alarm is no longer in `context.alarms`: only the emitted events say
@@ -129,6 +133,7 @@ export class AlarmList extends LitElement {
 
   override render() {
     const alarms = this.alarms.value;
+    const silencedAlarmIds = this.silencedAlarmIds.value;
     return html`
       <div class="panel">
         <h2>Alarms</h2>
@@ -136,18 +141,45 @@ export class AlarmList extends LitElement {
           ${alarms.length
             ? html`<ul>
                 ${alarms.map(
-                  (alarm) => html`
-                    <li class=${alarm.acknowledged ? '' : 'alarm'}>
-                      ${alarm.message}
-                      ${alarm.acknowledged
-                        ? html`<em>Acknowledged; still active</em>`
-                        : html`<button
-                            @click=${() => plant.send({ type: 'alarm.acknowledge', id: alarm.id })}
-                          >
-                            Acknowledge
-                          </button>`}
-                    </li>
-                  `,
+                  (alarm) => {
+                    const silenced = !alarm.acknowledged && silencedAlarmIds.includes(alarm.id);
+                    return html`
+                      <li class=${alarm.acknowledged ? '' : 'alarm'}>
+                        ${alarm.message}
+                        ${alarm.acknowledged
+                          ? html`<em>Acknowledged; still active</em>`
+                          : silenced
+                            ? html`<div>
+                                <em>Silenced · pending acknowledgement</em>
+                                <button
+                                  type="button"
+                                  aria-label="Unsilence alarm: ${alarm.message}"
+                                  @click=${() =>
+                                    plant.send({ type: 'alarm.unsilence', id: alarm.id })}
+                                >
+                                  Unsilence
+                                </button>
+                              </div>`
+                            : html`<div>
+                                <button
+                                  type="button"
+                                  aria-label="Acknowledge alarm: ${alarm.message}"
+                                  @click=${() =>
+                                    plant.send({ type: 'alarm.acknowledge', id: alarm.id })}
+                                >
+                                  Acknowledge
+                                </button>
+                                <button
+                                  type="button"
+                                  aria-label="Silence alarm: ${alarm.message}"
+                                  @click=${() => plant.send({ type: 'alarm.silence', id: alarm.id })}
+                                >
+                                  Silence
+                                </button>
+                              </div>`}
+                      </li>
+                    `;
+                  },
                 )}
               </ul>`
             : html`<p class="empty"><strong>All clear</strong>No active alarms.</p>`}

@@ -67,6 +67,7 @@ export const plantMachine = setup({
     context: types<{
       batches: BatchActor[];
       alarms: Alarm[];
+      silencedAlarmIds: number[];
       sensors: Sensors;
       nextBatchId: number;
       nextAlarmId: number;
@@ -76,6 +77,8 @@ export const plantMachine = setup({
       'batch.clearFinished': types<void>(),
       'sensors.reading': types<Sensors>(),
       'alarm.acknowledge': types<{ id: number }>(),
+      'alarm.silence': types<{ id: number }>(),
+      'alarm.unsilence': types<{ id: number }>(),
     },
     // Things that happen once: the current alarms are in `context`, their history is not
     emitted: {
@@ -87,6 +90,7 @@ export const plantMachine = setup({
   context: {
     batches: [],
     alarms: [],
+    silencedAlarmIds: [],
     sensors: { conditionerTemp: 80, millLoad: 70 },
     nextBatchId: 1,
     nextAlarmId: 1,
@@ -123,17 +127,46 @@ export const plantMachine = setup({
       for (const alarm of cleared) {
         enq.emit({ type: 'alarm.cleared', alarm });
       }
-      return { context: { sensors, ...updated } };
+      const clearedIds = new Set(cleared.map((alarm) => alarm.id));
+      const silencedAlarmIds = clearedIds.size
+        ? context.silencedAlarmIds.filter((id) => !clearedIds.has(id))
+        : context.silencedAlarmIds;
+      return { context: { sensors, ...updated, silencedAlarmIds } };
     },
     'alarm.acknowledge': ({ context, event }, enq) => {
       const alarms = context.alarms
         .map((alarm) => (alarm.id === event.id ? { ...alarm, acknowledged: true } : alarm))
         // Back to normal and acknowledged: it goes away
         .filter((alarm) => !alarm.acknowledged || ALARMS[alarm.code].active(context.sensors));
-      for (const alarm of alarmChanges(context.alarms, alarms).cleared) {
+      const cleared = alarmChanges(context.alarms, alarms).cleared;
+      for (const alarm of cleared) {
         enq.emit({ type: 'alarm.cleared', alarm });
       }
-      return { context: { alarms } };
+      const clearedIds = new Set(cleared.map((alarm) => alarm.id));
+      const silencedAlarmIds = clearedIds.size
+        ? context.silencedAlarmIds.filter((id) => !clearedIds.has(id))
+        : context.silencedAlarmIds;
+      return { context: { alarms, silencedAlarmIds } };
+    },
+    'alarm.silence': ({ context, event }) => {
+      if (
+        !context.alarms.some((alarm) => alarm.id === event.id) ||
+        context.silencedAlarmIds.includes(event.id)
+      ) {
+        return { context };
+      }
+      return { context: { silencedAlarmIds: [...context.silencedAlarmIds, event.id] } };
+    },
+    'alarm.unsilence': ({ context, event }) => {
+      if (
+        !context.alarms.some((alarm) => alarm.id === event.id) ||
+        !context.silencedAlarmIds.includes(event.id)
+      ) {
+        return { context };
+      }
+      return {
+        context: { silencedAlarmIds: context.silencedAlarmIds.filter((id) => id !== event.id) },
+      };
     },
   },
 });

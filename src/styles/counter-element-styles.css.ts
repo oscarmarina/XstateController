@@ -2,7 +2,7 @@ import { css } from 'lit';
 
 export const styles = css`
   :host {
-    --color-primary: #056dff;
+    --color-primary: #0052cc;
     --_mark-color: rgb(197, 197, 197);
     display: block;
     box-sizing: border-box;
@@ -61,6 +61,11 @@ export const styles = css`
 
   button + button {
     margin-top: 1rem;
+  }
+
+  button:focus-visible {
+    outline: 3px solid #003d99;
+    outline-offset: 3px;
   }
 
   div {

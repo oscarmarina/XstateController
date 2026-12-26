@@ -188,7 +188,12 @@ export class BatchCard extends LitElement {
         <div class="actions">
           ${ACTIONS.filter(([type]) => snapshot.can({ type })).map(
             ([type, label]) =>
-              html`<button data-action=${type} @click=${() => this.actor?.send({ type })}>
+              html`<button
+                type="button"
+                data-action=${type}
+                aria-label="${label} batch ${id}"
+                @click=${() => this.actor?.send({ type })}
+              >
                 ${label}
               </button>`,
           )}
